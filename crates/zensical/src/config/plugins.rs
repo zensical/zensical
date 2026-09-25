@@ -29,6 +29,8 @@ use pyo3::FromPyObject;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+use crate::structure::dynamic::Dynamic;
+
 mod api_autonav;
 mod autoapi;
 mod blog;
@@ -132,6 +134,25 @@ pub struct Plugins {
     pub privacy: PrivacyPlugin,
     /// Ordered Material optimize plugin instances.
     pub optimize: OptimizePlugin,
+    /// mkdocs-jupyter compatibility plugin, when configured.
+    #[pyo3(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jupyter: Option<JupyterPlugin>,
+}
+
+/// Notebook page settings retained for the Python nbconvert boundary.
+#[derive(Clone, Debug, Hash, FromPyObject, Serialize)]
+#[pyo3(from_item_all)]
+pub struct JupyterPlugin {
+    /// Validated upstream options.
+    pub config: BTreeMap<String, Dynamic>,
+}
+
+impl JupyterPlugin {
+    /// Whether notebook admission is enabled.
+    pub fn is_enabled(&self) -> bool {
+        matches!(self.config.get("enabled"), Some(Dynamic::Bool(true)))
+    }
 }
 
 // ----------------------------------------------------------------------------

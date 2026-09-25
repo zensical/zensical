@@ -1,0 +1,151 @@
+# Copyright (c) 2025-2026 Zensical and contributors
+# SPDX-License-Identifier: MIT
+
+"""Compatibility entry point for notebook pages."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def matches(path: str, options: str) -> bool:
+    """Match a source using the upstream plugin's path and Jupytext rules."""
+    settings = json.loads(options)
+    if not settings["enabled"]:
+        return False
+    source = Path(path)
+    if source.suffix not in (".ipynb", ".py", ".md"):
+        return False
+    if any(source.match(pattern) for pattern in settings["ignore"]):
+        return False
+    if source.suffix == ".md":
+        try:
+            import jupytext  # noqa: PLC0415
+
+            notebook = jupytext.read(path)
+            metadata = notebook.get("metadata", {})
+            if metadata.get("kernelspec", {}).get("language") != "python":
+                return False
+        except Exception:  # noqa: BLE001 - Match upstream's invalid Jupytext handling.
+            return False
+    return any(source.match(pattern) for pattern in settings["include"])
+
+
+def render(path: str, options: str) -> dict[str, Any]:
+    """Return notebook HTML and page structure."""
+    from zensical.compat import notebook  # noqa: PLC0415
+
+    settings = json.loads(options)
+    execute = _execute(path, settings)
+    cache_path = None
+    if settings["cache"]:
+        cache_path = _cache_path(
+            settings["cache_dir"], _cache_key(path, settings, execute)
+        )
+        if cache_path.exists():
+            logger.info("Cache hit: %s", path)
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            return {
+                "content": cached["content"],
+                "toc": [_section(token) for token in cached["toc_tokens"]],
+                "title": None
+                if settings["ignore_h1_titles"]
+                else cached["title"],
+            }
+    content, tokens, title = notebook.render(path, settings, execute)
+    if cache_path is not None:
+        logger.info("Cache miss, writing: %s", path)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps(
+                {"content": content, "toc_tokens": tokens, "title": title}
+            ),
+            encoding="utf-8",
+        )
+    return {
+        "content": content,
+        "toc": [_section(token) for token in tokens],
+        "title": None if settings["ignore_h1_titles"] else title,
+    }
+
+
+def finalize(docs_root: str, options: str) -> None:
+    """Remove cache entries not used by the current complete build."""
+    settings = json.loads(options)
+    if not settings["cache"]:
+        return
+    cache_dir = Path(settings["cache_dir"])
+    if not cache_dir.is_dir():
+        return
+    docs = Path(docs_root)
+    used = set()
+    for source in docs.rglob("*"):
+        if (
+            source.is_file()
+            and not any(
+                part.startswith(".") for part in source.relative_to(docs).parts
+            )
+            and matches(str(source), options)
+        ):
+            key = _cache_key(
+                str(source), settings, _execute(str(source), settings)
+            )
+            used.add(_cache_path(settings["cache_dir"], key))
+    for entry in cache_dir.glob("*.json"):
+        if entry not in used:
+            entry.unlink()
+
+
+def _execute(path: str, settings: dict[str, Any]) -> bool:
+    return settings["execute"] and not any(
+        Path(path).match(pattern) for pattern in settings["execute_ignore"]
+    )
+
+
+def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
+    """Hash the source, rendering options, and template version."""
+    keys = (
+        "kernel_name",
+        "theme",
+        "allow_errors",
+        "show_input",
+        "no_input",
+        "no_prompt",
+        "remove_tag_config",
+        "highlight_extra_classes",
+        "include_requirejs",
+        "custom_mathjax_url",
+        "toc_depth",
+    )
+    digest = hashlib.sha256(Path(path).read_bytes())
+    digest.update(b"zensical-notebook-v1")
+    digest.update(
+        json.dumps(
+            {"execute": execute, **{key: settings[key] for key in keys}},
+            sort_keys=True,
+        ).encode()
+    )
+    return digest.hexdigest()
+
+
+def _cache_path(directory: str, key: str) -> Path:
+    return Path(directory) / f"{key}.json"
+
+
+def _section(token: dict[str, Any]) -> dict[str, Any]:
+    """Convert Python-Markdown TOC tokens to Zensical page sections."""
+    label = token.get("data-toc-label") or token["name"]
+    return {
+        "title": label,
+        "content": token.get("html", label),
+        "id": token["id"],
+        "url": f"#{token['id']}",
+        "level": token["level"],
+        "children": [_section(child) for child in token["children"]],
+    }

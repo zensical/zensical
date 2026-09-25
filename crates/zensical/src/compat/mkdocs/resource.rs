@@ -32,11 +32,11 @@ use zrx::stream::function::Collection;
 use zrx::stream::{Key, Stream, Value};
 
 use crate::config::inclusion::Inclusion;
-use crate::config::Config;
-use crate::path::SitePath;
+use crate::config::{plugins::JupyterPlugin, Config};
+use crate::path::{SitePath, SourcePath, SourceRoot};
 use crate::watcher::Source;
 
-use super::plugin::meta;
+use super::plugin::{jupyter, meta};
 
 // ----------------------------------------------------------------------------
 // Structs
@@ -81,6 +81,8 @@ struct Classifier {
     meta: meta::Settings,
     blog_assets: Vec<(String, String)>,
     private_files: Vec<String>,
+    jupyter: Option<JupyterPlugin>,
+    docs_root: SourceRoot,
 }
 
 // ----------------------------------------------------------------------------
@@ -165,6 +167,8 @@ impl Classifier {
             meta: meta.settings().clone(),
             blog_assets,
             private_files,
+            jupyter: config.project.plugins.jupyter.clone(),
+            docs_root: config.docs_root().clone(),
         }
     }
 
@@ -190,7 +194,19 @@ impl Classifier {
         }
         let source_path = path.clone();
         if is_docs {
+            let notebook = if matches!(path.extension(), Some("ipynb" | "py")) {
+                match &self.jupyter {
+                    Some(plugin) => {
+                        let source = path.as_str().parse::<SourcePath>()?;
+                        jupyter::matches(plugin, &self.docs_root.join(&source))?
+                    }
+                    None => false,
+                }
+            } else {
+                false
+            };
             if has_extension(&path, "md")
+                || notebook
                 || meta::claims(path.as_str(), &self.meta)
                 || self
                     .private_files
@@ -294,7 +310,7 @@ mod tests {
 
     use zrx::id::Id;
 
-    use crate::path::SitePath;
+    use crate::path::{SitePath, SourceRoot};
     use crate::watcher::Source;
 
     use super::{meta, preferred, Classifier, Resource};
@@ -449,6 +465,8 @@ mod tests {
             },
             blog_assets: Vec::new(),
             private_files: Vec::new(),
+            jupyter: None,
+            docs_root: SourceRoot::open(".").unwrap(),
         }
     }
 

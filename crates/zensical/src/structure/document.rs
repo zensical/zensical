@@ -49,6 +49,8 @@ pub struct DocumentHeader {
     pub meta: BTreeMap<String, Dynamic>,
     /// MkDocs-compatible title available before rendering.
     pub title: String,
+    /// Whether a notebook converter owns the page body instead of Markdown.
+    pub notebook: bool,
 }
 
 // ----------------------------------------------------------------------------
@@ -61,7 +63,23 @@ impl DocumentHeader {
         source: SourcePath, body: String, meta: BTreeMap<String, Dynamic>,
     ) -> Self {
         let title = title(&source, &body, &meta);
-        Self { source, body, meta, title }
+        Self {
+            source,
+            body,
+            meta,
+            title,
+            notebook: false,
+        }
+    }
+
+    /// Creates facts for a source rendered by the notebook converter.
+    pub fn notebook(
+        source: SourcePath, body: String, meta: BTreeMap<String, Dynamic>,
+    ) -> Self {
+        let mut document = Self::new(source, body, meta);
+        document.title = to_title(document.source.file_stem());
+        document.notebook = true;
+        document
     }
 }
 

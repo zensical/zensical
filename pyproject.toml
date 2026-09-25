@@ -64,6 +64,9 @@ dependencies = [
     "zensical-ui==0.0.44",
 ]
 
+[project.optional-dependencies]
+jupyter = ["ipykernel>=6,<8", "jupytext>=1.13.8,<2", "nbconvert>=7.2.9,<8"]
+
 [project.urls]
 Homepage = "https://zensical.org/"
 Documentation = "https://zensical.org/docs/"
@@ -103,4 +106,5 @@ features = ["pyo3/extension-module"]
 manifest-path = "crates/zensical/Cargo.toml"
 include = [
   "python/zensical/bootstrap/**/*",
+  "python/zensical/compat/notebook_templates/**/*",
 ]

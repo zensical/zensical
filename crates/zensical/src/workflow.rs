@@ -48,7 +48,7 @@ use crate::compat::mkdocs::{
     links::Links,
     plugin::{
         self, autorefs, awesome_nav, blog, exclude, git_authors,
-        git_revision_date_localized, literate_nav, llmstxt, meta,
+        git_revision_date_localized, jupyter, literate_nav, llmstxt, meta,
         meta_descriptions, minify, mkdocstrings, nav_weight, optimize, privacy,
         redirects, rss, search, social, tags,
     },
@@ -456,7 +456,9 @@ impl Main {
             &sources_ready,
             self.strict,
         );
-        let extra_artifacts = (rss_artifacts, llmstxt_artifacts).coalesce();
+        let notebook_artifacts = notebook_sources(&self.config, &markdown);
+        let extra_artifacts =
+            (rss_artifacts, llmstxt_artifacts, notebook_artifacts).coalesce();
         let template_assets = render_templates(
             &self.config,
             self.strict,
@@ -768,6 +770,73 @@ fn setup_blog(
     blogs.setup(blog::Dependencies { documents, sources })
 }
 
+/// Publish notebook source and configured data files beside their pages.
+fn notebook_sources(
+    config: &Config, pages: &Stream<Id, PageDescriptor>,
+) -> Stream<Id, output::Artifact> {
+    let config = config.clone();
+    pages.flat_map(move |page: &PageDescriptor| {
+        if !page.document.notebook {
+            return Ok(Vec::new());
+        }
+        let plugin =
+            config.project.plugins.jupyter.as_ref().expect("invariant");
+        let name = page.document.source.file_name();
+        let destination = page.route.destination.as_str();
+        let parent = destination.rsplit_once('/').map(|(parent, _)| parent);
+        let mut artifacts = Vec::new();
+        let mut add = |name: &str, contents: Vec<u8>| -> anyhow::Result<()> {
+            let destination = match parent {
+                Some(parent) => format!("{parent}/{name}"),
+                None => name.to_owned(),
+            }
+            .parse::<SitePath>()?;
+            let key = Key::from(
+                Id::builder()
+                    .provider("jupyter")
+                    .context(".")
+                    .location(destination.as_str())
+                    .build()?,
+            );
+            artifacts.push((
+                key,
+                output::Artifact::page(
+                    page.origin.clone(),
+                    destination,
+                    contents,
+                ),
+            ));
+            Ok(())
+        };
+        if matches!(
+            plugin.config.get("include_source"),
+            Some(Dynamic::Bool(true))
+        ) {
+            add(
+                name,
+                fs::read(config.docs_root().join(&page.document.source))?,
+            )?;
+        }
+        if let Some(Dynamic::Map(data_files)) = plugin.config.get("data_files")
+            && let Some(Dynamic::List(files)) =
+                data_files.get(page.document.source.as_str())
+        {
+            for file in files {
+                let Dynamic::String(file) = file else {
+                    continue;
+                };
+                let relative = file.trim_start_matches("./");
+                let path = relative.parse::<SourcePath>()?;
+                add(
+                    path.as_str(),
+                    fs::read(config.project.root_dir.join(file))?,
+                )?;
+            }
+        }
+        Ok::<_, anyhow::Error>(artifacts)
+    })
+}
+
 /// Read Markdown sources and resolve their pre-render document facts.
 fn read_documents(
     config: &Config, files: &Stream<Id, Input>,
@@ -780,21 +849,41 @@ fn read_documents(
         .expect("invariant"),
     );
     let api = config.api.clone();
+    let notebooks = config.project.plugins.jupyter.clone();
+    let docs_root = config.docs_root().clone();
+    let docs_dir = config.project.docs_dir.clone();
     files.filter_map(move |id: &Id, input: &Input| {
-        if !matcher.is_match(id).expect("invariant")
-            || api.is_control(&id.location())
-        {
+        if id.context() != docs_dir {
             return Ok(None);
         }
         let source = id.location().parse::<SourcePath>()?;
+        if source.is_hidden() || api.is_control(&id.location()) {
+            return Ok(None);
+        }
+        let markdown = matcher.is_match(id).expect("invariant");
+        if !markdown && !matches!(source.extension(), Some("ipynb" | "py")) {
+            return Ok(None);
+        }
+        let notebook = match &notebooks {
+            Some(plugin) => jupyter::matches(plugin, &docs_root.join(&source))?,
+            None => false,
+        };
+        if !markdown && !notebook {
+            return Ok(None);
+        }
         let data = input.source.read_to_string()?;
-        let (body, page_meta) = meta::front_matter(&source, &data)?;
+        let (body, page_meta) = if notebook {
+            (data, None)
+        } else {
+            meta::front_matter(&source, &data)?
+        };
         let resolved = input.metadata.resolve(&source, page_meta)?;
-        Ok::<_, anyhow::Error>(Some(DocumentHeader::new(
-            source,
-            body,
-            resolved.values(),
-        )))
+        let document = if notebook {
+            DocumentHeader::notebook(source, body, resolved.values())
+        } else {
+            DocumentHeader::new(source, body, resolved.values())
+        };
+        Ok::<_, anyhow::Error>(Some(document))
     })
 }
 
@@ -819,7 +908,7 @@ fn process_markdown(
             let variables = routed.variables.clone();
             // Pages with Snippets markers or include tags are rendered without
             // caching until their file dependencies are tracked.
-            if config.has_snippets(&document.body) {
+            if config.has_snippets(&document.body) || document.notebook {
                 render_markdown(
                     &config,
                     origin,
@@ -910,14 +999,42 @@ fn render_markdown(
     } else {
         Navigation::configured_title(&config.project.nav, &document.source)
     };
-    let (mut markdown, title) = Markdown::new(
-        &document.source,
-        route.url.clone(),
-        document.body,
-        document.meta,
-        document.title,
-        navigation_title.map(str::to_owned),
-    )?;
+    let (mut markdown, title) = if document.notebook {
+        let plugin =
+            config.project.plugins.jupyter.as_ref().expect("invariant");
+        let (markdown, title) = jupyter::render(
+            plugin,
+            &config.docs_root().join(&document.source),
+            document.meta,
+        )?;
+        let title = navigation_title
+            .map(str::to_owned)
+            .or(title)
+            .unwrap_or_else(|| document.title.clone());
+        let name = document.source.file_name();
+        let parent = route
+            .destination
+            .as_str()
+            .rsplit_once('/')
+            .map(|(parent, _)| parent);
+        let base = config.get_base_path();
+        let base = base.trim_end_matches('/');
+        let url = match parent {
+            Some(parent) => format!("{base}/{parent}/{name}"),
+            None => format!("{base}/{name}"),
+        };
+        properties.insert("nb_url".into(), Dynamic::String(url));
+        (markdown, title)
+    } else {
+        Markdown::new(
+            &document.source,
+            route.url.clone(),
+            document.body,
+            document.meta,
+            document.title,
+            navigation_title.map(str::to_owned),
+        )?
+    };
     let navigation_title = navigation_title.map(|_| title.clone());
     if let Some(content) = git_authors::replace(&markdown.content, &variables) {
         markdown.replace_content(content);

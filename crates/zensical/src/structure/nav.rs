@@ -166,7 +166,16 @@ impl Navigation {
         // A homepage must be a root index source, not merely an index page at
         // the top navigation level. This mirrors MkDocs' URL constraint and
         // prevents nested index pages and external links from becoming home.
-        let home = pages.get("index.md").or_else(|| pages.get("README.md"));
+        let home = [
+            "index.md",
+            "index.ipynb",
+            "index.py",
+            "README.md",
+            "README.ipynb",
+            "README.py",
+        ]
+        .iter()
+        .find_map(|source| pages.get(*source));
         let mut homepage = home.and_then(|page| {
             items
                 .iter()
@@ -557,7 +566,17 @@ pub fn source_sort_key(source: &SourcePath) -> (Vec<String>, bool, String) {
 
 /// Returns whether the given file name is an index file.
 fn is_index(path: &str) -> bool {
-    matches!(path.rsplit('/').next(), Some("index.md" | "README.md"))
+    matches!(
+        path.rsplit('/').next(),
+        Some(
+            "index.md"
+                | "README.md"
+                | "index.ipynb"
+                | "README.ipynb"
+                | "index.py"
+                | "README.py"
+        )
+    )
 }
 
 /// Hash the navigation structure that can affect page templates.

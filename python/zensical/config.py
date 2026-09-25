@@ -167,6 +167,7 @@ _PLUGIN_UNSUPPORTED_OPTIONS = {
         "cache_dir",
         "recursive",
     ),
+    "mkdocs-jupyter": (),
     "literate-nav": (),
     "llmstxt": (),
     "macros": (),
@@ -2368,6 +2369,94 @@ def _normalize_privacy(value: dict[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
+def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
+    """Normalize the mkdocs-jupyter options without importing the plugin."""
+    defaults = {
+        "enabled": True,
+        "include": ["*.py", "*.ipynb", "*.md"],
+        "ignore": [],
+        "execute": False,
+        "execute_ignore": [],
+        "theme": "",
+        "kernel_name": "",
+        "include_source": False,
+        "ignore_h1_titles": False,
+        "allow_errors": True,
+        "show_input": True,
+        "no_input": False,
+        "no_prompt": False,
+        "remove_tag_config": {},
+        "highlight_extra_classes": "",
+        "include_requirejs": False,
+        "toc_depth": 6,
+        "data_files": {},
+        "custom_mathjax_url": "",
+        "cache": True,
+        "cache_dir": ".cache/mkdocs-jupyter",
+    }
+    _reject_unknown_options("mkdocs-jupyter", value, set(defaults))
+    value = {**defaults, **value}
+    for name in ("include", "ignore", "execute_ignore"):
+        if not isinstance(value[name], list) or not all(
+            isinstance(pattern, str) for pattern in value[name]
+        ):
+            raise ConfigurationError(
+                f"mkdocs-jupyter {name} must be a list of strings"
+            )
+    _validate_boolean_options(
+        "mkdocs-jupyter",
+        value,
+        (
+            "enabled",
+            "execute",
+            "include_source",
+            "ignore_h1_titles",
+            "allow_errors",
+            "show_input",
+            "no_input",
+            "no_prompt",
+            "include_requirejs",
+            "cache",
+        ),
+    )
+    if value["enabled"] and (
+        find_spec("nbconvert") is None or find_spec("jupytext") is None
+    ):
+        raise ConfigurationError(
+            "mkdocs-jupyter is enabled, but notebook support is not installed. "
+            "Install zensical[jupyter] or disable the plugin."
+        )
+    _validate_string_options(
+        "mkdocs-jupyter",
+        value,
+        (
+            "theme",
+            "kernel_name",
+            "highlight_extra_classes",
+            "custom_mathjax_url",
+            "cache_dir",
+        ),
+    )
+    if isinstance(value["toc_depth"], bool) or not isinstance(
+        value["toc_depth"], int
+    ):
+        raise ConfigurationError("mkdocs-jupyter toc_depth must be an integer")
+    if not isinstance(value["remove_tag_config"], dict):
+        raise ConfigurationError(
+            "mkdocs-jupyter remove_tag_config must be a mapping"
+        )
+    if not isinstance(value["data_files"], dict) or not all(
+        isinstance(path, str)
+        and isinstance(files, list)
+        and all(isinstance(file, str) for file in files)
+        for path, files in value["data_files"].items()
+    ):
+        raise ConfigurationError(
+            "mkdocs-jupyter data_files must map paths to lists of strings"
+        )
+    return value
+
+
 def _convert_plugins(value: Any, config: dict) -> dict:
     """Convert plugins configuration to something we can work with."""
     plugins: dict[str, Any] = {}
@@ -2413,6 +2502,8 @@ def _convert_plugins(value: Any, config: dict) -> dict:
             )
         elif name == "rss":
             rss.append({"name": name, "config": _normalize_rss(data)})
+        elif name == "mkdocs-jupyter":
+            plugins["jupyter"] = _normalize_jupyter(data)
         else:
             if name in plugins:
                 # Independent options cannot be retained by singleton shims.

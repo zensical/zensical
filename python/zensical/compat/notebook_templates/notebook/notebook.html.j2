@@ -1,0 +1,62 @@
+{# Notebook fragments use nbconvert's Lab cell/output rendering. #}
+{% extends "lab/index.html.j2" %}
+{% from "base/mathjax.html.j2" import mathjax %}
+
+{% block header %}
+  {% if resources.zensical.include_requirejs %}
+    <script src="{{ resources.require_js_url }}"></script>
+  {% endif %}
+  {% if "widgets" in nb.metadata %}
+    {{ jupyter_widgets(resources.jupyter_widgets_base_url, resources.html_manager_semver_range, resources.widget_renderer_url) }}
+  {% endif %}
+  {% for css in resources.inlining.css %}
+    <style type="text/css">{{ css | replace(".highlight ", ".highlight-ipynb ") }}</style>
+  {% endfor %}
+  {{ mathjax(resources.mathjax_url) }}
+  {{ mermaid_js(resources.mermaid_js_url) }}
+{% endblock header %}
+
+{% block body_header %}
+<div class="jupyter-wrapper">
+  <div class="jp-Notebook" data-jp-theme-light="{{ 'false' if resources.theme == 'dark' else 'true' }}"
+       data-jp-theme-name="JupyterLab {{ 'Dark' if resources.theme == 'dark' else 'Light' }}">
+{% endblock body_header %}
+
+{% set cell_ids = namespace(next=0) %}
+{% block input %}
+  {% set cell_ids.next = cell_ids.next + 1 %}
+  <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+    {% if cell.metadata.get("tags") %}
+      <div class="celltoolbar">
+        {% for tag in cell.metadata.tags %}<span class="cell-tag">{{ tag }}</span>{% endfor %}
+      </div>
+    {% endif %}
+    <div class="CodeMirror cm-s-jupyter">
+      <button type="button" class="notebook-copy" data-clipboard-target="#cell-{{ cell_ids.next }}"
+              aria-label="Copy to Clipboard">
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16">
+          <path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0114.25 11h-7.5A1.75 1.75 0 0115 9.25v-7.5a.25.25 0 00-.25-.25h-7.5a.25.25 0 00-.25.25v7.5A.25.25 0 007.25 10h7.5zM1.75 5C.784 5 0 5.784 0 6.75v7.5C0 15.216.784 16 1.75 16h7.5A1.75 1.75 0 0011 14.25v-1.5a.75.75 0 00-1.5 0v1.5a.25.25 0 01-.25.25h-7.5a.25.25 0 01-.25-.25v-7.5a.25.25 0 01.25-.25h1.5a.75.75 0 000-1.5z"/>
+        </svg>
+      </button>
+      {{ cell.source | highlight_code(metadata=cell.metadata) }}
+    </div>
+  </div>
+{% endblock input %}
+
+{% block codecell %}
+  <div class="jp-Cell jp-CodeCell jp-Notebook-cell {{ 'jp-mod-noOutputs' if not cell.outputs }} {{ 'jp-mod-noInput' if not resources.global_content_filter.include_input }} {{ celltags(cell) }}">
+    {{ super() }}
+  </div>
+{% endblock codecell %}
+
+{% block body_footer %}
+  </div>
+</div> <!-- jupyter-wrapper -->
+{% endblock body_footer %}
+
+{% block footer %}
+  {% set kind = 'application/vnd.jupyter.widget-state+json' %}
+  {% if kind in nb.metadata.get('widgets', {}) %}
+    <script type="{{ kind }}">{{ nb.metadata.widgets[kind] | json_dumps | escape_html_script }}</script>
+  {% endif %}
+{% endblock footer %}
