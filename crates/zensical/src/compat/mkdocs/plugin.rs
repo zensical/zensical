@@ -40,6 +40,8 @@ pub mod autorefs;
 pub mod awesome_nav;
 pub mod blog;
 pub mod exclude;
+mod git;
+pub mod git_authors;
 pub mod git_revision_date_localized;
 pub mod literate_nav;
 pub mod llmstxt;

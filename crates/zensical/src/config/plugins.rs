@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 mod api_autonav;
 mod autoapi;
 mod blog;
+mod git_authors;
 mod git_revision_date_localized;
 mod llmstxt;
 mod meta_descriptions;
@@ -45,6 +46,7 @@ mod tags;
 pub use api_autonav::{ApiAutonavConfig, ApiAutonavPlugin};
 pub use autoapi::AutoApiPlugin;
 pub use blog::{BlogPlugin, BlogPluginConfig, CategorySort, ExcerptPolicy};
+pub use git_authors::{GitAuthorsPlugin, GitAuthorsPluginConfig};
 pub use git_revision_date_localized::{
     GitRevisionDateLocalizedPlugin, GitRevisionDateLocalizedPluginConfig,
 };
@@ -78,6 +80,9 @@ pub use tags::{
 #[derive(Clone, Debug, Hash, FromPyObject, Serialize)]
 #[pyo3(from_item_all)]
 pub struct Plugins {
+    /// Git authorship settings.
+    #[serde(rename = "git-authors")]
+    pub git_authors: GitAuthorsPlugin,
     /// Localized Git revision and creation dates.
     #[serde(rename = "git-revision-date-localized")]
     pub git_revision_date_localized: GitRevisionDateLocalizedPlugin,

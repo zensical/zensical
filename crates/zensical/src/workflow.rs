@@ -47,7 +47,7 @@ use crate::compat::mkdocs::{
     html,
     links::Links,
     plugin::{
-        self, autorefs, awesome_nav, blog, exclude,
+        self, autorefs, awesome_nav, blog, exclude, git_authors,
         git_revision_date_localized, literate_nav, llmstxt, meta,
         meta_descriptions, minify, mkdocstrings, nav_weight, optimize, privacy,
         redirects, rss, search, social, tags,
@@ -100,6 +100,8 @@ struct Main {
     optimize: optimize::Optimize,
     /// Git dates are resolved before Markdown rendering and template caching.
     git_revision_dates: git_revision_date_localized::GitRevisionDates,
+    /// Git authorship is resolved before Markdown and template caching.
+    git_authors: git_authors::GitAuthors,
 }
 
 /// File input enriched with immutable facts for the current revision.
@@ -316,6 +318,7 @@ impl Main {
         let ordered_views = blog.views;
         let posts = blog.posts;
         let markdown = self.git_revision_dates.setup(&blog.pages, &sources);
+        let markdown = self.git_authors.setup(&markdown, &sources);
 
         // Redirects depend on routes, not rendered Markdown. Settle their
         // compact input independently so they can proceed concurrently with
@@ -868,6 +871,9 @@ fn render_markdown(
         navigation_title.map(str::to_owned),
     )?;
     let navigation_title = navigation_title.map(|_| title.clone());
+    if let Some(content) = git_authors::replace(&markdown.content, &variables) {
+        markdown.replace_content(content);
+    }
     let source_route = PageRoute::from_source(config, document.source.clone())?;
     let mut links = Links::new(
         source_route.source.as_str(),
@@ -1199,6 +1205,7 @@ pub fn create_workflow(
     let privacy = privacy::Privacy::new(config, strict, optimize.clone())?;
     let git_revision_dates =
         git_revision_date_localized::GitRevisionDates::new(config, strict)?;
+    let git_authors = git_authors::GitAuthors::new(config, strict, serve)?;
     Ok(Workflow::build(|workflow| {
         Main {
             config: config.clone(),
@@ -1209,6 +1216,7 @@ pub fn create_workflow(
             privacy,
             optimize,
             git_revision_dates,
+            git_authors,
         }
         .setup(workflow);
     }))

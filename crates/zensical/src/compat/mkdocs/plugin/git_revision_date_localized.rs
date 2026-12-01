@@ -52,7 +52,7 @@ use crate::structure::dynamic::Dynamic;
 use crate::structure::page::{PageDescriptor, PageOrigin};
 use crate::watcher::Source;
 
-use super::exclude::Pattern;
+use super::{exclude::Pattern, git as repository};
 
 mod date;
 mod git;
@@ -331,7 +331,7 @@ impl GitRevisionDates {
             .directories
             .entry(directory.to_owned())
             .or_insert_with(|| {
-                Repository::discover(directory)
+                repository::discover(directory)
                     .map_err(|error| format!("{error:#}"))
             })
             .clone()
