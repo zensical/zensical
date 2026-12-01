@@ -36,6 +36,7 @@ from datetime import datetime
 from importlib.metadata import EntryPoint, entry_points
 from importlib.util import find_spec
 from pathlib import Path
+from string import Formatter
 from typing import IO, TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -141,6 +142,7 @@ _PLUGIN_UNSUPPORTED_OPTIONS = {
     ),
     "exclude": (),
     "gh-admonitions": (),
+    "git-authors": (),
     "git-revision-date-localized": (),
     "glightbox": (
         "touchNavigation",
@@ -2525,6 +2527,72 @@ def _convert_plugins(value: Any, config: dict) -> dict:
             "meta-descriptions max_length must be positive when trim is enabled"
         )
     plugins["meta_descriptions"] = descriptions
+
+    # Authorship is resolved by the native compatibility module.
+    present = "git-authors" in plugins
+    authors = plugins.pop("git-authors", {})
+    defaults = {
+        "enabled": present,
+        "enabled_on_serve": True,
+        "show_contribution": False,
+        "show_line_count": False,
+        "show_email_address": True,
+        "add_co_authors": False,
+        "href": "mailto:{email}",
+        "count_empty_lines": True,
+        "fallback_to_empty": False,
+        "exclude": [],
+        "ignore_authors": [],
+        "ignore_commits": "",
+        "sort_authors_by": "name",
+        "authorship_threshold_percent": 0,
+        "strict": True,
+    }
+    _reject_unknown_options("git-authors", authors, set(defaults))
+    for name, default in defaults.items():
+        set_default(authors, name, default)
+    _validate_boolean_options(
+        "git-authors",
+        authors,
+        tuple(
+            name for name, value in defaults.items() if isinstance(value, bool)
+        ),
+    )
+    _validate_string_options(
+        "git-authors", authors, ("href", "ignore_commits", "sort_authors_by")
+    )
+    for name in ("exclude", "ignore_authors"):
+        _validate_string_list("git-authors", authors, name)
+    if authors["sort_authors_by"] not in {"name", "contribution"}:
+        raise ConfigurationError(
+            "git-authors sort_authors_by must be name or contribution"
+        )
+    threshold = authors["authorship_threshold_percent"]
+    maximum_contribution = 100
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, int)
+        or not 0 <= threshold <= maximum_contribution
+    ):
+        raise ConfigurationError(
+            "git-authors authorship_threshold_percent must be an integer "
+            "between 0 and 100"
+        )
+    try:
+        fields = list(Formatter().parse(authors["href"]))
+    except ValueError as error:
+        raise ConfigurationError(
+            f"git-authors href is invalid: {error}"
+        ) from error
+    if any(
+        field is not None
+        and (field not in {"email", "name"} or spec or conversion)
+        for _, field, spec, conversion in fields
+    ):
+        raise ConfigurationError(
+            "git-authors href supports only {email} and {name}"
+        )
+    plugins["git_authors"] = authors
 
     # Git history is queried by the native compatibility module.
     present = "git-revision-date-localized" in plugins

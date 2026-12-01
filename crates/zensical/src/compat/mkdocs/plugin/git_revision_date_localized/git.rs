@@ -29,8 +29,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::super::git::{command, git_path, output, shallow_boundaries, text};
 
 /// Commit identity and author timestamp, without a display-dependent format.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -55,56 +56,7 @@ struct Cached {
     commit: Option<Commit>,
 }
 
-/// Git is run without a shell, pager, interactive input, or optional locks.
-fn command(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command
-        .arg("--no-pager")
-        .arg("--literal-pathspecs")
-        .arg("-C")
-        .arg(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
-    command
-}
-
-fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = command(root)
-        .args(args)
-        .output()
-        .context("unable to execute git")?;
-    if !output.status.success() {
-        bail!(
-            "git {}: {}",
-            args[0],
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(output.stdout)
-}
-
-fn text(root: &Path, args: &[&str]) -> Result<String> {
-    let value = String::from_utf8(output(root, args)?)?;
-    Ok(value.strip_suffix('\n').unwrap_or(&value).to_owned())
-}
-
 impl Repository {
-    /// The containing repository is discovered through Git, including worktrees.
-    pub fn discover(directory: &Path) -> Result<PathBuf> {
-        let root =
-            PathBuf::from(text(directory, &["rev-parse", "--show-toplevel"])?);
-
-        // The canonical source's extended-length prefix on Windows must also
-        // be used by the root so that relative source paths can be computed.
-        root.canonicalize().with_context(|| {
-            format!(
-                "unable to canonicalize Git worktree root {}",
-                root.display()
-            )
-        })
-    }
-
     /// History inputs and tag names are captured for one rebuild.
     pub fn new(root: PathBuf) -> Result<Self> {
         let head = command(&root)
@@ -114,26 +66,9 @@ impl Repository {
             .status
             .success()
             .then(|| String::from_utf8_lossy(&head.stdout).trim().to_owned());
-        let shallow_path = text(
-            &root,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "shallow",
-            ],
-        )?;
-        let shallow = fs::read(shallow_path).unwrap_or_default();
-        let grafts_path = text(
-            &root,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "info/grafts",
-            ],
-        )?;
-        let grafts = fs::read(grafts_path).unwrap_or_default();
+        let shallow = shallow_boundaries(&root)?;
+        let grafts =
+            fs::read(git_path(&root, "info/grafts")?).unwrap_or_default();
         let config = output(&root, &["config", "--null", "--list"])?;
         let replacements = output(
             &root,
@@ -292,6 +227,7 @@ fn digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{command, Repository};
+    use crate::compat::mkdocs::plugin::git::discover;
     use std::fs;
     use std::path::Path;
     use tempfile::{tempdir, TempDir};
@@ -338,8 +274,7 @@ mod tests {
         // Source paths are canonicalized before repository discovery. On
         // Windows, an extended-length prefix is added by canonicalization.
         let source = root.join("docs/index.md").canonicalize().unwrap();
-        let discovered =
-            Repository::discover(source.parent().unwrap()).unwrap();
+        let discovered = discover(source.parent().unwrap()).unwrap();
         let repository = Repository::new(discovered).unwrap();
         let cache = root.join("cache");
 
