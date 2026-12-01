@@ -234,9 +234,9 @@ impl Manager {
 
         // We now know that the remaining changes are either file or folder
         // creations or modifications, depending on if we've seen them before
-        for path in changes.into_values() {
+        for (id, path) in changes {
             if self.paths.contains_key(&path) {
-                results.append(&mut self.handle_modify(&path));
+                results.append(&mut self.handle_modify(&path, id));
             } else {
                 results.append(&mut self.handle_create(&path));
             }
@@ -340,26 +340,32 @@ impl Manager {
         iter.collect()
     }
 
-    /// Handles a modification event.
-    fn handle_modify(&mut self, root: &PathBuf) -> Vec<Result<Event>> {
-        let stat = self.paths.get(root);
-        let iter = stat.into_iter().filter_map(|(id, kind)| {
-            // Some file watcher backends like `kqueue` emit modifications for
-            // folders, which we're not interested in, so we filter them out
-            if *kind == Kind::Folder {
-                None
-            } else {
-                self.ids.get(id).map(|path| {
-                    Ok(Event::Modify {
-                        kind: *kind,
-                        path: Arc::clone(path),
-                    })
-                })
-            }
-        });
+    /// A modification event is handled with the current file identifier.
+    fn handle_modify(
+        &mut self, root: &PathBuf, id: FileId,
+    ) -> Vec<Result<Event>> {
+        let Some((path, &(prev, kind))) = self.paths.get_key_value(root) else {
+            return Vec::new();
+        };
+        let path = Arc::clone(path);
 
-        // Collect results from iterator
-        iter.collect()
+        // A new ID may be assigned when a file is replaced by rename. Both
+        // mappings must be refreshed, but an old ID reused elsewhere must be
+        // retained. The modified path must be emitted independently of IDs.
+        if prev != id {
+            if self.ids.get(&prev) == Some(&path) {
+                self.ids.remove(&prev);
+            }
+            self.paths.insert(Arc::clone(&path), (id, kind));
+            self.ids.insert(id, Arc::clone(&path));
+        }
+
+        // Folder modifications emitted by backends like `kqueue` are ignored.
+        if kind == Kind::Folder {
+            Vec::new()
+        } else {
+            vec![Ok(Event::Modify { kind, path })]
+        }
     }
 
     /// Handles a rename event.
@@ -835,6 +841,106 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{Event, Kind, Manager};
+
+    #[test]
+    fn modification_keeps_its_path_when_a_file_id_is_reused() {
+        for replacement_first in [true, false] {
+            let directory = tempdir().unwrap();
+            let source = directory.path().join("source.txt");
+            let reused = directory.path().join("reused.txt");
+            let replacement = directory.path().join("replacement.txt");
+            fs::write(&source, "original").unwrap();
+
+            let mut manager = Manager::new();
+            let discovered = manager.handle([source.clone()]);
+            assert!(matches!(
+                discovered.as_slice(),
+                [Ok(Event::Create { .. })]
+            ));
+
+            // The old ID is retained by a hard link, so reuse can be simulated
+            // without depending on filesystem allocation or event timing.
+            fs::hard_link(&source, &reused).unwrap();
+            fs::write(&replacement, "replacement").unwrap();
+            fs::rename(&replacement, &source).unwrap();
+
+            // The replacement may be processed before or after ID reuse.
+            if replacement_first {
+                let modified = manager.handle([source.clone()]);
+                assert!(matches!(
+                    modified.as_slice(),
+                    [Ok(Event::Modify { kind: Kind::File, path })]
+                        if path.as_ref() == &source
+                ));
+            }
+
+            let discovered = manager.handle([reused.clone()]);
+            assert!(matches!(
+                discovered.as_slice(),
+                [Ok(Event::Create { .. })]
+            ));
+
+            // Both paths must be reported correctly after the ID is reused.
+            for file in [&source, &reused] {
+                fs::write(file, "updated").unwrap();
+                let modified = manager.handle([file.clone()]);
+
+                assert!(matches!(
+                    modified.as_slice(),
+                    [Ok(Event::Modify { kind: Kind::File, path })]
+                        if path.as_ref() == file
+                ));
+            }
+
+            fs::remove_file(&reused).unwrap();
+            let removed = manager.handle([reused.clone()]);
+            assert!(matches!(
+                removed.as_slice(),
+                [Ok(Event::Remove { kind: Kind::File, path })]
+                    if path.as_ref() == &reused
+            ));
+
+            // Modifications must still be reported after the reused ID
+            // is removed.
+            fs::write(&source, "updated again").unwrap();
+            let modified = manager.handle([source.clone()]);
+
+            assert!(matches!(
+                modified.as_slice(),
+                [Ok(Event::Modify { kind: Kind::File, path })]
+                    if path.as_ref() == &source
+            ));
+        }
+    }
+
+    #[test]
+    fn replacement_is_tracked_when_a_file_is_renamed() {
+        let directory = tempdir().unwrap();
+        let source = directory.path().join("source.txt");
+        let replacement = directory.path().join("replacement.txt");
+        let renamed = directory.path().join("renamed.txt");
+        fs::write(&source, "original").unwrap();
+
+        let mut manager = Manager::new();
+        let discovered = manager.handle([source.clone()]);
+        assert!(matches!(discovered.as_slice(), [Ok(Event::Create { .. })]));
+
+        // A new ID is assigned when the source is replaced by rename.
+        fs::write(&replacement, "replacement").unwrap();
+        fs::rename(&replacement, &source).unwrap();
+        let modified = manager.handle([source.clone()]);
+        assert!(matches!(modified.as_slice(), [Ok(Event::Modify { .. })]));
+
+        // The replacement's ID must be used to recognize a subsequent rename.
+        fs::rename(&source, &renamed).unwrap();
+        let events = manager.handle([source.clone(), renamed.clone()]);
+
+        assert!(matches!(
+            events.as_slice(),
+            [Ok(Event::Rename { kind: Kind::File, from, to })]
+                if from.as_ref() == &source && to.as_ref() == &renamed
+        ));
+    }
 
     #[test]
     fn removal_keeps_its_path_when_a_file_id_is_reused() {
