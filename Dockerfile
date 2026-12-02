@@ -71,19 +71,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # -----------------------------------------------------------------------------
 
-FROM base AS runtime
-
-# Refresh this stage in CI so OS updates leave the compiler cache intact.
-RUN apk upgrade --no-cache -a \
-    && apk add --no-cache \
-        'libcrypto3>=3.5.9-r1' \
-        'libssl3>=3.5.9-r1' \
-        libgcc \
-        tini
-
-# -----------------------------------------------------------------------------
-
-FROM runtime AS image
+FROM base AS image
 
 # Cache runtime dependencies independently of changes to the application wheel.
 COPY --from=build /dist/requirements.txt /tmp/requirements.txt
@@ -96,6 +84,22 @@ COPY --from=build /dist/*.whl /dist/
 RUN pip install --no-cache-dir --no-deps /dist/*.whl \
     && pip check \
     && rm -rf /dist
+
+# -----------------------------------------------------------------------------
+
+FROM image AS runtime
+
+# Refresh OS packages in the final stage so cached application layers cannot
+# hide updates from the image scanned and published by CI.
+RUN apk upgrade --no-cache -a \
+    && apk add --no-cache \
+        'busybox>=1.37.0-r31' \
+        'busybox-binsh>=1.37.0-r31' \
+        'libcrypto3>=3.5.10-r0' \
+        libgcc \
+        'libssl3>=3.5.10-r0' \
+        'ssl_client>=1.37.0-r31' \
+        tini
 
 # Set working directory and expose preview server port.
 WORKDIR /docs
