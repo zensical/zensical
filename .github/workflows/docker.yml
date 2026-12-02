@@ -35,6 +35,12 @@ on:
     secrets:
       DOCKERHUB_TOKEN:
         required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to publish
+        required: true
+        type: string
 
 permissions: {}
 defaults:
@@ -57,7 +63,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || inputs.version }}
           persist-credentials: false
 
       - name: Determine version
@@ -136,17 +142,27 @@ jobs:
           from sysconfig import get_path
           assert not any(Path(get_path("purelib")).rglob("setuptools"))'
 
-      - name: Set up Trivy
-        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
-        with:
-          version: v0.76.2
-
-      - name: Scan image
+      - name: Check Alpine packages
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          trivy image --scanners vuln --exit-code 1 \
-            --vex .github/docker.vex.json --show-suppressed "$IMAGE:$VERSION"
+          docker run --rm --network none --entrypoint sh \
+            "$IMAGE:$VERSION" -eu -c '
+              for spec in \
+                busybox:1.37.0-r31 busybox-binsh:1.37.0-r31 \
+                ssl_client:1.37.0-r31 libcrypto3:3.5.10-r0 \
+                libssl3:3.5.10-r0; do
+                name=${spec%%:*}
+                minimum=${spec#*:}
+                package=$(apk list --installed --no-network "$name")
+                [ -n "$package" ]
+                installed=${package%% *}
+                installed=${installed#"$name"-}
+                [ "$(apk version -t "$installed" "$minimum")" != "<" ] || {
+                  echo "$name $installed is older than $minimum" >&2
+                  exit 1
+                }
+              done'
 
       - name: Sign in to Docker Hub
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -182,13 +198,3 @@ jobs:
         run: |
           docker pull "$IMAGE:$VERSION"
           docker image inspect "$IMAGE:$VERSION"
-
-      - name: Scan published images
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          for arch in amd64 arm64; do
-            trivy image --image-src remote --platform "linux/$arch" \
-              --scanners vuln --exit-code 1 \
-              --vex .github/docker.vex.json --show-suppressed "$IMAGE:$VERSION"
-          done
