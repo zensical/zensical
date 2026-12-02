@@ -24,9 +24,6 @@
 name: Security
 
 on:
-  push:
-    branches:
-      - master
   pull_request:
     branches:
       - master
@@ -101,9 +98,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: audit
-          save-cache: >-
-            ${{ github.event_name == 'push' &&
-                github.ref == 'refs/heads/master' }}
+          save-cache: ${{ github.event_name == 'schedule' }}
 
       - name: Audit Python dependencies
         run: |
