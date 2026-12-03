@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -76,11 +77,6 @@ def _build(root: Path) -> subprocess.CompletedProcess[str]:
     [b"bad\\name.txt", b"bad\xff.txt", b"C:asset.txt"],
     ids=["backslash", "non-utf8", "drive-prefix"],
 )
-@pytest.mark.xfail(
-    reason="Invalid source path errors are lost by the file agent (#1027)",
-    raises=AssertionError,
-    strict=True,
-)
 def test_build_reports_invalid_source_filename(
     tmp_path: Path,
     filename: bytes,
@@ -104,11 +100,6 @@ def test_build_reports_invalid_source_filename(
     "directory",
     ["docs", "docs/locked"],
     ids=["root", "child"],
-)
-@pytest.mark.xfail(
-    reason="Directory watch errors are swallowed (#1027)",
-    raises=AssertionError,
-    strict=True,
 )
 def test_build_reports_unreadable_directory(
     tmp_path: Path,
@@ -198,3 +189,149 @@ def test_build_completes_after_template_metadata_changes(
     output = tmp_path / "site/index.html"
     assert output.is_file(), messages
     assert "Complete page" in output.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def inotify_failure_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Compile a Linux preload library that injects watcher failures."""
+    if sys.platform != "linux":
+        pytest.skip("inotify failure injection requires Linux")
+    compiler = shutil.which("cc")
+    if compiler is None:
+        pytest.skip("A C compiler is required for failure injection")
+
+    directory = tmp_path_factory.mktemp("inotify_failure")
+    source = directory / "failure.c"
+    source.write_text(
+        r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+int inotify_add_watch(int fd, const char *path, uint32_t mask) {
+    const char *failure = getenv("ZENSICAL_TEST_INOTIFY_FAILURE");
+    if (failure && (!strcmp(failure, "watch-all") ||
+        (!strcmp(failure, "watch-docs") && strstr(path, "/docs")))) {
+        errno = ENOSPC;
+        return -1;
+    }
+    int (*real_watch)(int, const char *, uint32_t) =
+        dlsym(RTLD_NEXT, "inotify_add_watch");
+    return real_watch(fd, path, mask);
+}
+
+int inotify_init1(int flags) {
+    const char *failure = getenv("ZENSICAL_TEST_INOTIFY_FAILURE");
+    if (failure && !strcmp(failure, "init")) {
+        errno = EMFILE;
+        return -1;
+    }
+    int (*real_init)(int) = dlsym(RTLD_NEXT, "inotify_init1");
+    return real_init(flags);
+}
+""",
+        encoding="utf-8",
+    )
+    library = directory / "failure.so"
+    command = [
+        compiler,
+        "-shared",
+        "-fPIC",
+        "-o",
+        str(library),
+        str(source),
+        "-ldl",
+    ]
+    subprocess.run(  # noqa: S603
+        command,
+        check=True,
+        capture_output=True,
+    )
+    return library
+
+
+@pytest.mark.parametrize("failure", ["watch-all", "watch-docs", "init"])
+def test_build_reports_inotify_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inotify_failure_library: Path,
+    failure: str,
+) -> None:
+    _write_project(tmp_path)
+
+    # Watcher failures are injected without changes to host limits.
+    monkeypatch.delenv("ZENSICAL_POLL_WATCHER", raising=False)
+    monkeypatch.setenv("LD_PRELOAD", str(inotify_failure_library))
+    monkeypatch.setenv("ZENSICAL_TEST_INOTIFY_FAILURE", failure)
+
+    result = _build(tmp_path)
+
+    # A failed watch must not be reported as a successful build.
+    assert result.returncode != 0, result.stdout
+    assert "Notify error:" in result.stdout, result.stdout
+    assert "Build finished" not in result.stdout, result.stdout
+    assert "panicked" not in result.stdout, result.stdout
+    assert "Watcher disconnected" not in result.stdout, result.stdout
+    if failure == "init":
+        assert "Too many open files" in result.stdout, result.stdout
+    else:
+        assert "OS file watch limit reached" in result.stdout, result.stdout
+        if failure == "watch-docs":
+            assert str(tmp_path / "docs") in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("failure", ["watch-all", "watch-docs", "init"])
+def test_serve_reports_inotify_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inotify_failure_library: Path,
+    failure: str,
+) -> None:
+    _write_project(tmp_path)
+    monkeypatch.delenv("ZENSICAL_POLL_WATCHER", raising=False)
+    monkeypatch.setenv("LD_PRELOAD", str(inotify_failure_library))
+    monkeypatch.setenv("ZENSICAL_TEST_INOTIFY_FAILURE", failure)
+
+    command = [
+        sys.executable,
+        "-m",
+        "zensical",
+        "serve",
+        "--dev-addr",
+        "127.0.0.1:0",
+    ]
+    result = subprocess.run(  # noqa: S603
+        command,
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+    # The cause must be reported without a panic or restart.
+    assert result.returncode != 0, result.stdout
+    assert "Notify error:" in result.stdout, result.stdout
+    assert "panicked" not in result.stdout, result.stdout
+    assert "Watcher disconnected" not in result.stdout, result.stdout
+    if failure == "init":
+        assert "Too many open files" in result.stdout, result.stdout
+    else:
+        assert "OS file watch limit reached" in result.stdout, result.stdout
+        if failure == "watch-docs":
+            assert str(tmp_path / "docs") in result.stdout, result.stdout
+
+
+def test_empty_docs_directory_completes(tmp_path: Path) -> None:
+    _write_project(tmp_path)
+    (tmp_path / "docs/index.md").unlink()
+
+    result = _build(tmp_path)
+
+    # An empty directory is a successful scan, unlike an unreadable directory.
+    assert result.returncode == 0, result.stdout
+    assert "Build finished" in result.stdout, result.stdout

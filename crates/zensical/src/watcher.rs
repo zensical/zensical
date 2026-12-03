@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use zensical_watch::agent::Manager;
 use zensical_watch::event::{Event, Kind};
-use zensical_watch::{Agent, Error, Result};
+use zensical_watch::{Agent, Result};
 use zrx::id::Id;
 use zrx::stream::Change;
 
@@ -58,9 +58,19 @@ pub use source::Source;
 /// logic into a provider architecture that will make things more flexible.
 pub struct Watcher {
     /// File agent.
-    _agent: Agent,
+    agent: Agent,
     /// Debounced source changes.
-    changes: Receiver<Batch>,
+    changes: Receiver<Result<Message>>,
+}
+
+/// Source batches, completion, and restart requests are distinguished.
+pub enum Message {
+    /// A source batch was discovered.
+    Batch(Batch),
+    /// All requested paths were scanned successfully.
+    Finished,
+    /// A configuration or dependency change requires a restart.
+    Restart,
 }
 
 /// Source changes and initial discovery completion are delivered together.
@@ -196,9 +206,14 @@ impl Watcher {
                 let mut batch = Vec::new();
                 let mut sources_ready = false;
                 for res in results {
-                    // For now, we just swallow errors from the file agent.
-                    let Ok(event) = res else {
-                        continue;
+                    // Failures are delivered before channel closure can be
+                    // interpreted as successful discovery completion.
+                    let event = match res {
+                        Ok(event) => event,
+                        Err(error) => {
+                            changes.send(Err(error))?;
+                            return Ok(());
+                        }
                     };
 
                     // The root creation event is delivered with its complete
@@ -236,7 +251,8 @@ impl Watcher {
                     if config.api.changed(&event_path)
                         || matches!(&event, Event::Rename { from, .. } if config.api.changed(from))
                     {
-                        return Err(Error::Disconnected);
+                        changes.send(Ok(Message::Restart))?;
+                        return Ok(());
                     }
                     // API inputs only trigger rediscovery; they are not site assets.
                     if config.api.is_source(&event_path)
@@ -252,7 +268,8 @@ impl Watcher {
                         &watched_files,
                         &mut seen,
                     ) {
-                        return Err(Error::Disconnected);
+                        changes.send(Ok(Message::Restart))?;
+                        return Ok(());
                     }
 
                     // Ignore events in the site directory, since they are files
@@ -355,7 +372,10 @@ impl Watcher {
                 });
                 batch.append(&mut generated);
                 if sources_ready || !batch.is_empty() {
-                    changes.send(Batch { changes: batch, sources_ready })?;
+                    changes.send(Ok(Message::Batch(Batch {
+                        changes: batch,
+                        sources_ready,
+                    })))?;
                 }
                 Ok(())
             }
@@ -365,7 +385,7 @@ impl Watcher {
             serve,
             manager,
             handler,
-        );
+        )?;
 
         // Watch docs and template directories
         agent.watch(&config.path)?;
@@ -407,22 +427,29 @@ impl Watcher {
 
         // Watch site directory, ensuring it exists
         let site_dir = config.output_root().as_path();
-        fs::create_dir_all(site_dir).unwrap();
+        fs::create_dir_all(site_dir)?;
         agent.watch(site_dir)?;
 
         // Return file watcher
         agent.watch(config.docs_root().as_path())?;
-        Ok(Self {
-            _agent: agent,
-            changes: receiver,
-        })
+        if !serve {
+            agent.finish()?;
+        }
+        Ok(Self { agent, changes: receiver })
     }
 
-    /// Receives the next debounced source-change batch.
-    pub fn receive(
-        &self, timeout: Duration,
-    ) -> std::result::Result<Batch, RecvTimeoutError> {
-        self.changes.recv_timeout(timeout)
+    /// The next message or agent failure is returned; `None` indicates a timeout.
+    pub fn receive(&mut self, timeout: Duration) -> Result<Option<Message>> {
+        match self.changes.recv_timeout(timeout) {
+            Ok(message) => message.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                // Channel closure is accepted only after successful agent
+                // completion. Callback failures and panics are preserved.
+                self.agent.join()?;
+                Ok(Some(Message::Finished))
+            }
+        }
     }
 }
 

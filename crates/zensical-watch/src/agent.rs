@@ -39,7 +39,7 @@ mod monitor;
 
 pub use error::{Error, Result};
 pub use event::Event;
-pub use handler::{Handler, Mode};
+pub use handler::Handler;
 pub use manager::Manager;
 pub use monitor::{Kind, Monitor};
 
@@ -54,8 +54,8 @@ pub enum Action {
     Watch(PathBuf),
     /// Unwatch path.
     Unwatch(PathBuf),
-    // /// Refresh path.
-    // Refresh(PathBuf),
+    /// Pending paths are scanned before the agent is finished.
+    Finish,
 }
 
 // ----------------------------------------------------------------------------
@@ -69,7 +69,7 @@ pub struct Agent {
     /// Action sender.
     sender: Sender<Action>,
     /// Join handle for the agent thread.
-    thread: JoinHandle<Result>,
+    thread: Option<JoinHandle<Result>>,
 }
 
 // ----------------------------------------------------------------------------
@@ -77,12 +77,12 @@ pub struct Agent {
 // ----------------------------------------------------------------------------
 
 impl Agent {
-    /// Creates a file agent.
+    /// A file agent is created.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if thread creation fails.
-    pub fn new<F>(timeout: Duration, mode: bool, f: F) -> Self
+    /// Watcher initialization and thread creation errors are returned.
+    pub fn new<F>(timeout: Duration, mode: bool, f: F) -> Result<Self>
     where
         F: FnMut(Vec<Result<Event>>) -> Result + Send + 'static,
     {
@@ -91,43 +91,43 @@ impl Agent {
 
     /// A file agent is created with the supplied discovery settings.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// A panic is raised if thread creation fails.
+    /// Watcher initialization and thread creation errors are returned.
     pub fn with_manager<F>(
-        timeout: Duration, mode: bool, manager: Manager, f: F,
-    ) -> Self
+        timeout: Duration, _mode: bool, manager: Manager, f: F,
+    ) -> Result<Self>
     where
         F: FnMut(Vec<Result<Event>>) -> Result + Send + 'static,
     {
         let (sender, receiver) = unbounded();
+        let monitor = Monitor::recommended()?;
         let h = move || -> Result<()> {
             let mut handler = Handler::builder()
                 .receiver(receiver)
                 .handler(f)
-                .monitor(Monitor::default())
+                .monitor(monitor)
                 .manager(manager)
                 .build()?;
 
             // Start event loop, which will automatically exit when the file
             // agent is dropped, since the sender disconnects the receiver
             loop {
-                handler.handle(
-                    if mode { Mode::Serve } else { Mode::Build },
-                    timeout,
-                )?;
+                if handler.handle(timeout)? {
+                    return Ok(());
+                }
             }
         };
 
-        // We deliberately use unwrap here, as the capability to spawn threads
-        // is a fundamental requirement of the file agent
-        let thread = Builder::new()
-            .name(String::from("zrx/monitor"))
-            .spawn(h)
-            .unwrap();
+        let thread =
+            Builder::new().name(String::from("zrx/monitor")).spawn(h)?;
 
         // Return file agent
-        Self { timeout, sender, thread }
+        Ok(Self {
+            timeout,
+            sender,
+            thread: Some(thread),
+        })
     }
 
     /// Watches the given path.
@@ -154,7 +154,7 @@ impl Agent {
     /// let agent = Agent::new(Duration::from_millis(20), false, |event| {
     ///     println!("Event: {:?}", event);
     ///     Ok(())
-    /// });
+    /// })?;
     /// agent.watch(".")?;
     /// # Ok(())
     /// # }
@@ -192,7 +192,7 @@ impl Agent {
     /// let agent = Agent::new(Duration::from_millis(20), false, |event| {
     ///     println!("Event: {:?}", event);
     ///     Ok(())
-    /// });
+    /// })?;
     /// agent.watch(".")?;
     ///
     /// // Stop watching
@@ -212,7 +212,27 @@ impl Agent {
     /// Checks whether the agent thread has terminated.
     #[must_use]
     pub fn is_terminated(&self) -> bool {
-        self.thread.is_finished()
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Pending paths are scanned before the agent is finished.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Disconnected`] is returned if the agent has terminated.
+    pub fn finish(&self) -> Result {
+        self.sender.send(Action::Finish).map_err(Into::into)
+    }
+
+    /// The agent is joined and its terminal result is returned.
+    ///
+    /// # Errors
+    ///
+    /// Agent failures and thread panics are returned.
+    pub fn join(&mut self) -> Result {
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread.join().unwrap_or(Err(Error::Panicked))
+        })
     }
 }
 
@@ -227,5 +247,119 @@ impl fmt::Debug for Agent {
             .field("timeout", &self.timeout)
             .field("pending", &self.sender.len())
             .finish_non_exhaustive()
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Tests
+// ----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use crossbeam::channel::unbounded;
+    use std::{fs, io};
+    use tempfile::tempdir;
+
+    use super::{Agent, Duration, Error};
+
+    #[test]
+    fn finish_scans_pending_paths_including_empty_directories() {
+        let directory = tempdir().unwrap();
+        let page = directory.path().join("index.md");
+        let empty = directory.path().join("empty");
+        fs::write(&page, "# Page").unwrap();
+        fs::create_dir(&empty).unwrap();
+        let page = fs::canonicalize(page).unwrap();
+        let empty = fs::canonicalize(empty).unwrap();
+        let (sender, receiver) = unbounded();
+
+        // A long debounce interval is used so pending paths are flushed by finish.
+        let mut agent =
+            Agent::new(Duration::from_secs(60), false, move |events| {
+                sender.send(events).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        agent.watch(&page).unwrap();
+        agent.watch(&empty).unwrap();
+        agent.finish().unwrap();
+
+        let events = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        agent.join().unwrap();
+
+        // Both roots must be discovered before successful completion is reported.
+        let paths = events
+            .into_iter()
+            .map(|event| event.unwrap().path().as_ref().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, vec![page, empty]);
+        assert!(agent.is_terminated());
+    }
+
+    #[test]
+    fn paths_can_be_registered_after_an_idle_scan() {
+        let directory = tempdir().unwrap();
+        let first = directory.path().join("first.md");
+        let second = directory.path().join("second.md");
+        fs::write(&first, "# First").unwrap();
+        fs::write(&second, "# Second").unwrap();
+        let first = fs::canonicalize(first).unwrap();
+        let second = fs::canonicalize(second).unwrap();
+        let (sender, receiver) = unbounded();
+        let mut agent =
+            Agent::new(Duration::from_millis(1), false, move |events| {
+                sender.send(events).unwrap();
+                Ok(())
+            })
+            .unwrap();
+
+        agent.watch(&first).unwrap();
+        let initial = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(initial[0].as_ref().unwrap().path().as_ref(), &first);
+
+        // A pause beyond the former idle timeout must not finish discovery.
+        assert!(receiver.recv_timeout(Duration::from_millis(150)).is_err());
+        assert!(!agent.is_terminated());
+
+        agent.watch(&second).unwrap();
+        agent.finish().unwrap();
+        let remaining = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        agent.join().unwrap();
+
+        assert_eq!(remaining[0].as_ref().unwrap().path().as_ref(), &second);
+    }
+
+    #[test]
+    fn callback_failure_is_preserved_when_agent_is_joined() {
+        let directory = tempdir().unwrap();
+        let page = directory.path().join("index.md");
+        fs::write(&page, "# Page").unwrap();
+        let mut agent = Agent::new(Duration::from_secs(60), false, |_| {
+            Err(io::Error::other("discovery callback failed").into())
+        })
+        .unwrap();
+        agent.watch(&page).unwrap();
+        agent.finish().unwrap();
+
+        let error = agent.join().unwrap_err();
+
+        assert_eq!(error.to_string(), "discovery callback failed");
+    }
+
+    #[test]
+    fn callback_panic_is_reported_as_agent_failure() {
+        let directory = tempdir().unwrap();
+        let page = directory.path().join("index.md");
+        fs::write(&page, "# Page").unwrap();
+        let mut agent = Agent::new(Duration::from_secs(60), false, |_| {
+            panic!("discovery callback panicked");
+        })
+        .unwrap();
+        agent.watch(&page).unwrap();
+        agent.finish().unwrap();
+
+        let error = agent.join().unwrap_err();
+
+        assert!(matches!(error, Error::Panicked));
     }
 }
