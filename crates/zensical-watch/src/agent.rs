@@ -95,13 +95,19 @@ impl Agent {
     ///
     /// Watcher initialization and thread creation errors are returned.
     pub fn with_manager<F>(
-        timeout: Duration, _mode: bool, manager: Manager, f: F,
+        timeout: Duration, mode: bool, manager: Manager, f: F,
     ) -> Result<Self>
     where
         F: FnMut(Vec<Result<Event>>) -> Result + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        let monitor = Monitor::recommended()?;
+        // Build discovery is performed without operating-system watches, so
+        // shared watcher limits cannot prevent a one-shot build.
+        let monitor = if mode {
+            Monitor::recommended()?
+        } else {
+            Monitor::new::<notify::NullWatcher>(notify::Config::default())?
+        };
         let h = move || -> Result<()> {
             let mut handler = Handler::builder()
                 .receiver(receiver)

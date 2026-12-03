@@ -25,7 +25,7 @@
 
 //! File monitor.
 
-use crossbeam::channel::{unbounded, Receiver, TryIter};
+use crossbeam::channel::{never, unbounded, Receiver, TryIter};
 use notify::event::ModifyKind;
 use notify::{
     Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode,
@@ -148,7 +148,13 @@ impl Monitor {
             watcher: Box::new(W::new(h, config)?),
             kind: W::kind(),
             paths: BTreeMap::new(),
-            receiver,
+            // The no-op backend drops its callback immediately. A receiver
+            // that never becomes ready is used while build paths are scanned.
+            receiver: if W::kind() == Kind::NullWatcher {
+                never()
+            } else {
+                receiver
+            },
         })
     }
 

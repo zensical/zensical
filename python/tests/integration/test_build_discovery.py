@@ -254,13 +254,21 @@ int inotify_init1(int flags) {
 
 
 @pytest.mark.parametrize("failure", ["watch-all", "watch-docs", "init"])
-def test_build_reports_inotify_failures(
+@pytest.mark.parametrize("broken_link", [False, True])
+def test_build_is_independent_of_inotify_limits(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     inotify_failure_library: Path,
     failure: str,
+    broken_link: bool,
 ) -> None:
     _write_project(tmp_path)
+    if broken_link:
+        page = tmp_path / "docs/index.md"
+        page.write_text(
+            "# Broken page\n\n[broken](missing.md)\n",
+            encoding="utf-8",
+        )
 
     # Watcher failures are injected without changes to host limits.
     monkeypatch.delenv("ZENSICAL_POLL_WATCHER", raising=False)
@@ -269,18 +277,12 @@ def test_build_reports_inotify_failures(
 
     result = _build(tmp_path)
 
-    # A failed watch must not be reported as a successful build.
-    assert result.returncode != 0, result.stdout
-    assert "Notify error:" in result.stdout, result.stdout
-    assert "Build finished" not in result.stdout, result.stdout
-    assert "panicked" not in result.stdout, result.stdout
-    assert "Watcher disconnected" not in result.stdout, result.stdout
-    if failure == "init":
-        assert "Too many open files" in result.stdout, result.stdout
-    else:
-        assert "OS file watch limit reached" in result.stdout, result.stdout
-        if failure == "watch-docs":
-            assert str(tmp_path / "docs") in result.stdout, result.stdout
+    # The page must be built and strict validation must still be applied.
+    assert (tmp_path / "site/index.html").is_file(), result.stdout
+    assert result.returncode == (1 if broken_link else 0), result.stdout
+    if broken_link:
+        assert "page does not exist" in result.stdout, result.stdout
+        assert "--strict flag is set" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("failure", ["watch-all", "watch-docs", "init"])
