@@ -466,9 +466,12 @@ impl Manager {
                     event.clone()
                 });
 
-                // After updating the symbolic links map, add the original
-                // event and expand all paths inside the symbolic link
-                results.push(res.map_err(Into::into));
+                // Missing link targets are ignored; other resolution errors
+                // are reported before the link contents are expanded.
+                match res {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    res => results.push(res.map_err(Into::into)),
+                }
                 results.append(&mut self.expand(event));
             }
 
@@ -502,9 +505,12 @@ impl Manager {
                     }),
                 };
 
-                // After updating the symbolic links map, add the original
-                // event and expand all paths inside the symbolic link
-                results.push(res.map_err(Into::into));
+                // Known children are expanded even when the renamed link is
+                // dangling, so removals can be emitted for the old location.
+                match res {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    res => results.push(res.map_err(Into::into)),
+                }
                 results.append(&mut self.expand(event));
             }
 
@@ -581,7 +587,7 @@ impl Manager {
         let root = event.path();
         let broken = match &event {
             Event::Remove { .. } => None,
-            _ => fs::canonicalize(root.as_path()).map_err(Into::into).err(),
+            _ => fs::canonicalize(root.as_path()).err(),
         };
 
         // Regardless of whether the target exists, we obtain its path, so we
@@ -644,8 +650,14 @@ impl Manager {
             event.map(Ok)
         });
 
-        // Combine error and collect results from iterator
-        broken.into_iter().map(Err).chain(iter).collect()
+        // The link is still treated as broken when its target is missing.
+        // Only other resolution errors are reported as discovery failures.
+        broken
+            .into_iter()
+            .filter(|error| error.kind() != io::ErrorKind::NotFound)
+            .map(|error| Err(error.into()))
+            .chain(iter)
+            .collect()
     }
 
     /// Spreads an event to all symbolic links.
@@ -835,6 +847,78 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{Event, Kind, Manager};
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_do_not_prevent_discovery_or_renames() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().unwrap();
+        let docs = directory.path().join("docs");
+        fs::create_dir(&docs).unwrap();
+        let page = docs.join("index.md");
+        let broken = docs.join("broken.md");
+        let renamed = docs.join("renamed.md");
+        fs::write(&page, "# Page").unwrap();
+        symlink("missing.md", &broken).unwrap();
+
+        // The existing page must be discovered beside a dangling link.
+        let mut manager = Manager::new();
+        let discovered = manager.handle([docs]);
+
+        assert!(discovered.iter().all(Result::is_ok));
+        assert!(discovered.iter().any(|event| matches!(
+            event,
+            Ok(Event::Create { kind: Kind::File, path })
+                if path.as_ref() == &page
+        )));
+
+        // A dangling link may also be renamed during serving.
+        fs::rename(&broken, &renamed).unwrap();
+        let events = manager.handle([broken, renamed]);
+
+        assert!(events.iter().all(Result::is_ok));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renamed_directory_symlink_removes_pages_when_target_becomes_missing() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().unwrap();
+        // Watched paths are canonicalized by Agent::watch, including temporary
+        // directory aliases on macOS.
+        let docs = directory.path().canonicalize().unwrap().join("docs");
+        fs::create_dir(&docs).unwrap();
+        let target = docs.join("target");
+        let nested = docs.join("nested");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&nested).unwrap();
+        fs::write(target.join("index.md"), "# Page").unwrap();
+        let link = docs.join("alias");
+        let renamed = nested.join("alias");
+        symlink("target", &link).unwrap();
+
+        let mut manager = Manager::new();
+        let discovered = manager.handle([docs]);
+        assert!(discovered.iter().all(Result::is_ok));
+        assert!(discovered.iter().any(|event| matches!(
+            event,
+            Ok(Event::Create { kind: Kind::File, path })
+                if path.as_ref() == &link.join("index.md")
+        )));
+
+        // The relative target is broken by the move, so the old page must be removed.
+        fs::rename(&link, &renamed).unwrap();
+        let events = manager.handle([link.clone(), renamed]);
+
+        assert!(events.iter().all(Result::is_ok));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Ok(Event::Remove { kind: Kind::File, path })
+                if path.as_ref() == &link.join("index.md")
+        )));
+    }
 
     #[test]
     fn removal_keeps_its_path_when_a_file_id_is_reused() {
