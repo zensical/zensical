@@ -261,6 +261,39 @@ def test_nested_mkdocs_link_settings_override_shorthand(tmp_path: Path) -> None:
     assert config["validation"]["absolute_links_relative_to_docs"] is False
 
 
+def test_nav_paths_are_normalized_like_mkdocs(tmp_path: Path) -> None:
+    # MkDocs resolves `./page.md` and `dir/../page.md` to `page.md`.
+    nav = [
+        {"Home": "./index.md"},
+        "./about.md",
+        {
+            "Examples": [
+                {"Basic": "./examples/./basic.md"},
+                {"Back": "examples/../index.md"},
+                {"Outside": "../outside.md"},
+            ]
+        },
+        {"Site": "https://example.com/./page.md"},
+        {"Absolute": "/./page.md"},
+    ]
+    config_file = _write_mkdocs_config(tmp_path, _minimal_yaml(nav=nav))
+
+    config = parse_config(str(config_file))
+
+    home, about, examples, site, absolute = config["nav"]
+    assert home["url"] == "index.md"
+    assert home["is_index"] is True
+    assert about["url"] == "about.md"
+    assert [child["url"] for child in examples["children"]] == [
+        "examples/basic.md",
+        "index.md",
+        "../outside.md",
+    ]
+    assert examples["children"][1]["is_index"] is True
+    assert site["url"] == "https://example.com/./page.md"
+    assert absolute["url"] == "/./page.md"
+
+
 def test_site_dir_cant_be_empty(tmp_path: Path) -> None:
     config_file = _write_toml_config(tmp_path, site_dir="")
     with pytest.raises(ConfigurationError, match="empty"):
