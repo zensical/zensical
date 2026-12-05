@@ -53,6 +53,10 @@ pub enum Error {
     /// Watcher disconnected.
     #[error("watcher disconnected")]
     Disconnected,
+
+    /// The agent thread was terminated by a panic.
+    #[error("File agent thread panicked")]
+    Panicked,
 }
 
 // ----------------------------------------------------------------------------
@@ -95,6 +99,7 @@ impl From<Error> for PyErr {
             Error::Disconnected => {
                 PyRuntimeError::new_err("Watcher disconnected")
             }
+            Error::Panicked => PyRuntimeError::new_err(value.to_string()),
         }
     }
 }

@@ -30,7 +30,7 @@
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::needless_pass_by_value)]
 
-use crossbeam::channel::{unbounded, RecvTimeoutError};
+use crossbeam::channel::unbounded;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::types::{PyModule, PyModuleMethods};
 use pyo3::{
@@ -60,7 +60,7 @@ use compat::mkdocs::plugin::{meta, optimize};
 use config::Config;
 use path::SourcePath;
 use server::{create_server, ServeOptions};
-use watcher::{Batch, Watcher};
+use watcher::{Batch, Message, Watcher};
 use workflow::{create_workflow, Configuration, Input, SourcesReady};
 
 // ----------------------------------------------------------------------------
@@ -295,7 +295,7 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
     };
 
     let serve = matches!(mode, Mode::Serve(_, _));
-    let watcher = Watcher::new(&config, serve, sender, waker.clone())?;
+    let mut watcher = Watcher::new(&config, serve, sender, waker.clone())?;
     let mut metadata = meta.setup(meta::Dependencies {
         docs: config.docs_root().clone(),
         context: config.project.docs_dir.clone(),
@@ -307,11 +307,11 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
     println!("Build started");
     let time = Instant::now();
     loop {
-        match watcher.receive(Duration::from_millis(100)) {
-            Ok(Batch {
+        match watcher.receive(Duration::from_millis(100))? {
+            Some(Message::Batch(Batch {
                 changes,
                 sources_ready: discovered,
-            }) => {
+            })) => {
                 let meta::Prepared { index, dependents } =
                     metadata.prepare(&changes).map_err(|error| {
                         PyRuntimeError::new_err(format!("{error:#}"))
@@ -399,24 +399,22 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
                     report_failures(&runner)?;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => match mode {
-                Mode::Build(..) => {
-                    optimize.report().map_err(|error| {
-                        PyRuntimeError::new_err(format!("{error:#}"))
-                    })?;
-                    let elapsed = time.elapsed().as_secs_f32();
-                    println!("Build finished in {elapsed:.2}s");
-                    break;
+            None => {}
+            Some(Message::Finished) => {
+                optimize.report().map_err(|error| {
+                    PyRuntimeError::new_err(format!("{error:#}"))
+                })?;
+                let elapsed = time.elapsed().as_secs_f32();
+                println!("Build finished in {elapsed:.2}s");
+                break;
+            }
+            Some(Message::Restart) => {
+                // Wake the server
+                if let Some(waker) = &waker {
+                    waker.wake()?;
                 }
-                Mode::Serve(..) => {
-                    // Wake the server
-                    if let Some(waker) = &waker {
-                        waker.wake()?;
-                    }
-                    return Ok(true);
-                }
-            },
+                return Ok(true);
+            }
         }
 
         // Allow Python to handle signals (e.g., Ctrl+C)

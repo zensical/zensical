@@ -31,7 +31,7 @@ use std::mem;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::error::{Error, Result};
+use super::error::Result;
 use super::event::Event;
 use super::manager::Manager;
 use super::monitor::Monitor;
@@ -42,19 +42,6 @@ mod builder;
 use builder::Builder;
 
 type EventHandler = Box<dyn FnMut(Vec<Result<Event>>) -> Result>;
-
-// ----------------------------------------------------------------------------
-// Enums
-// ----------------------------------------------------------------------------
-
-/// File mode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Mode {
-    /// Build mode.
-    Build,
-    /// Serve mode.
-    Serve,
-}
 
 // ----------------------------------------------------------------------------
 // Structs
@@ -96,9 +83,11 @@ impl Handler {
         Builder::new()
     }
 
-    /// Handles messages from the file agent and the file monitor.
+    /// Messages are handled until completion is requested.
+    ///
+    /// Pending paths are scanned before `true` is returned for completion.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    pub fn handle(&mut self, mode: Mode, timeout: Duration) -> Result {
+    pub fn handle(&mut self, timeout: Duration) -> Result<bool> {
         // When receiving events from the file system, we debounce processing
         // by the given timeout, as we need to give the file system some time
         // to settle down. This ensures, that we can correctly handle renames,
@@ -128,18 +117,15 @@ impl Handler {
                             }
                         })
                     },
+                    Action::Finish => {
+                        self.flush()?;
+                        return Ok(true);
+                    },
                 };
 
                 // Handle errors
                 if let Err(err) = res {
                     (self.handler)(vec![Err(err.into())])?;
-                }
-            }
-
-            // Hack: we need to rebuild build and serve mode
-            recv(after(Duration::from_millis(100))) -> _ => {
-                if self.queue.is_empty() && mode == Mode::Build {
-                    return Err(Error::Disconnected);
                 }
             }
 
@@ -157,19 +143,24 @@ impl Handler {
             // Handle timeouts, which are used to debounce events, and happen
             // when the queue isn't empty, and nothing happened for a time
             recv(wait.map_or_else(never, after)) -> _ => {
-                let paths = mem::take(&mut self.queue);
-                let mut results = Vec::new();
-                for path in paths {
-                    // Process paths one-by-one to ensure correct order - this
-                    // is a temporary workaround for the ordering issues
-                    results.extend(self.manager.handle([path]));
-                }
-                if !results.is_empty() {
-                    (self.handler)(results)?;
-                }
+                self.flush()?;
             }
         }
 
+        Ok(false)
+    }
+
+    /// Queued paths are scanned in registration order.
+    fn flush(&mut self) -> Result {
+        let paths = mem::take(&mut self.queue);
+        let mut results = Vec::new();
+        for path in paths {
+            // Registration order is preserved for overlapping source roots.
+            results.extend(self.manager.handle([path]));
+        }
+        if !results.is_empty() {
+            (self.handler)(results)?;
+        }
         Ok(())
     }
 }

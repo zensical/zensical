@@ -25,7 +25,7 @@
 
 //! File monitor.
 
-use crossbeam::channel::{unbounded, Receiver, TryIter};
+use crossbeam::channel::{never, unbounded, Receiver, TryIter};
 use notify::event::ModifyKind;
 use notify::{
     Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode,
@@ -83,14 +83,14 @@ use std::{env, fmt, fs};
 /// use zensical_watch::agent::Monitor;
 ///
 /// // Create file monitor and start watching
-/// let mut monitor = Monitor::default();
+/// let mut monitor = Monitor::recommended()?;
 /// monitor.watch(".")?;
 /// # Ok(())
 /// # }
 /// ```
 pub struct Monitor {
     /// File watcher.
-    watcher: Box<dyn Watcher>,
+    watcher: Box<dyn Watcher + Send>,
     /// File watcher backend.
     kind: Kind,
     /// Watched paths.
@@ -104,19 +104,13 @@ pub struct Monitor {
 // ----------------------------------------------------------------------------
 
 impl Monitor {
-    /// Creates a file monitor.
-    ///
-    /// Normally, it's not necessary to use this function, since the [`Default`]
-    /// implementation will set up the [`RecommendedWatcher`]. However, if you
-    /// want to use a specific watcher, e.g., the [`PollWatcher`][], you can
-    /// use this function to create a file monitor with it.
+    /// A file monitor is created with the specified watcher backend.
     ///
     /// [`PollWatcher`]: notify::PollWatcher
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if [`notify`] returns an error on [`Watcher`] creation, as the
-    /// file monitor is required for the file agent.
+    /// Errors from watcher initialization are returned.
     ///
     /// # Examples
     ///
@@ -130,12 +124,12 @@ impl Monitor {
     ///     .with_poll_interval(Duration::from_secs(1));
     ///
     /// // Create file monitor with polling watcher
-    /// let mut monitor = Monitor::new::<PollWatcher>(config);
+    /// let mut monitor = Monitor::new::<PollWatcher>(config)?;
+    /// # Ok::<(), notify::Error>(())
     /// ```
-    #[must_use]
-    pub fn new<W>(config: Config) -> Self
+    pub fn new<W>(config: Config) -> Result<Self>
     where
-        W: 'static + Watcher,
+        W: 'static + Watcher + Send,
     {
         let (sender, receiver) = unbounded();
 
@@ -150,14 +144,18 @@ impl Monitor {
             .map(|res| sender.send(res));
         };
 
-        // We deliberately use unwrap here, as the capability to spawn threads
-        // is a fundamental requirement of the file monitor
-        Self {
-            watcher: Box::new(W::new(h, config).unwrap()),
+        Ok(Self {
+            watcher: Box::new(W::new(h, config)?),
             kind: W::kind(),
             paths: BTreeMap::new(),
-            receiver,
-        }
+            // The no-op backend drops its callback immediately. A receiver
+            // that never becomes ready is used while build paths are scanned.
+            receiver: if W::kind() == Kind::NullWatcher {
+                never()
+            } else {
+                receiver
+            },
+        })
     }
 
     /// Watches the given path, recursively.
@@ -180,7 +178,7 @@ impl Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor and start watching
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
     /// monitor.watch(".")?;
     /// # Ok(())
     /// # }
@@ -223,7 +221,7 @@ impl Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor and start watching
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
     /// monitor.watch(".")?;
     ///
     /// // Stop watching
@@ -276,7 +274,7 @@ impl Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor and start watching
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
     /// monitor.watch(".")?;
     ///
     /// // Refresh watcher
@@ -347,7 +345,7 @@ impl Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor and start watching
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
     /// monitor.watch(".")?;
     ///
     /// // Clear all messages
@@ -369,7 +367,7 @@ impl Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor and start watching
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
     /// monitor.watch(".")?;
     ///
     /// // Create iterator over file monitor
@@ -431,7 +429,9 @@ impl Monitor {
         // Watch paths after iteration
         let empty = defer.is_empty();
         for path in defer {
-            self.watcher.watch(path, RecursiveMode::Recursive)?;
+            self.watcher
+                .watch(path, RecursiveMode::Recursive)
+                .map_err(|error| error.add_path(path.clone()))?;
         }
 
         // Return configuration result
@@ -478,7 +478,7 @@ impl<'a> IntoIterator for &'a Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor and start watching
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
     /// monitor.watch(".")?;
     ///
     /// // Create iterator over file monitor
@@ -496,20 +496,14 @@ impl<'a> IntoIterator for &'a Monitor {
 
 // ----------------------------------------------------------------------------
 
-impl Default for Monitor {
-    /// Creates a file monitor with the recommended watcher.
-    ///
-    /// This method creates a file monitor by using the [`RecommendedWatcher`],
-    /// which is platform-dependent. In order to create a file monitor using a
-    /// specific watcher, e.g., the [`PollWatcher`][], [`Monitor::new`] can
-    /// be used instead.
+impl Monitor {
+    /// A file monitor is created with the recommended watcher.
     ///
     /// [`PollWatcher`]: notify::PollWatcher
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if [`notify`] returns an error on [`Watcher`] creation, as the
-    /// file monitor is required for the file agent.
+    /// Errors from watcher initialization are returned.
     ///
     /// # Examples
     ///
@@ -517,10 +511,11 @@ impl Default for Monitor {
     /// use zensical_watch::agent::Monitor;
     ///
     /// // Create file monitor
-    /// let mut monitor = Monitor::default();
+    /// let mut monitor = Monitor::recommended()?;
+    /// # Ok::<(), notify::Error>(())
     /// ```
     #[inline]
-    fn default() -> Self {
+    pub fn recommended() -> Result<Self> {
         // If this environment variable is set, use the polling watcher, which
         // is a fallback watcher that works on all operating systems. It's not
         // recommended to use this watcher, as it is less efficient than the
