@@ -40,7 +40,7 @@ use crate::config::validation::Validation;
 use crate::path::SourcePath;
 
 use super::collector::reference::{
-    LinkReference, LinkReferenceKind, Reference,
+    LinkKind, LinkReference, LinkReferenceKind, Reference,
 };
 use super::collector::{Anchors, SharedReferences};
 use super::span::Span;
@@ -114,6 +114,12 @@ pub enum Issue {
         href: String,
         anchor: String,
     },
+    /// Image that does not resolve to a file in the documentation.
+    InvalidImage {
+        path: SourcePath,
+        span: Span,
+        href: String,
+    },
 }
 
 // ----------------------------------------------------------------------------
@@ -143,7 +149,8 @@ impl Issue {
             | Issue::ShadowedDefinition { path, .. }
             | Issue::ShadowedFootnote { path, .. }
             | Issue::InvalidLink { path, .. }
-            | Issue::InvalidLinkAnchor { path, .. } => path,
+            | Issue::InvalidLinkAnchor { path, .. }
+            | Issue::InvalidImage { path, .. } => path,
         }
     }
 
@@ -158,7 +165,8 @@ impl Issue {
             | Issue::ShadowedDefinition { span, .. }
             | Issue::ShadowedFootnote { span, .. }
             | Issue::InvalidLink { span, .. }
-            | Issue::InvalidLinkAnchor { span, .. } => Some(span),
+            | Issue::InvalidLinkAnchor { span, .. }
+            | Issue::InvalidImage { span, .. } => Some(span),
         }
     }
 }
@@ -174,8 +182,13 @@ impl<'a> Issues<'a> {
     /// source text, anchors and unresolved autorefs remain borrowed. This
     /// iterator boundary must not materialize owned values: doing so would
     /// duplicate the largest validation payloads at peak.
+    ///
+    /// Images may reference any file in the documentation, not only pages, so
+    /// the relative paths of all sources are required to validate them.
     #[allow(clippy::too_many_lines)]
-    pub fn new<T>(iter: T, absolute_links_relative_to_docs: bool) -> Self
+    pub fn new<T>(
+        iter: T, sources: &[String], absolute_links_relative_to_docs: bool,
+    ) -> Self
     where
         T: IntoIterator<
             Item = (
@@ -207,7 +220,25 @@ impl<'a> Issues<'a> {
                     .collect::<HashSet<_>>(),
             );
 
-            // Collect all links for each page for cross-page checking later
+            // Collect all links for each page for cross-page checking later.
+            // Definitions used by an image are validated like inline images,
+            // so their destination may reference any file, not only a page.
+            let mut image_defs = HashSet::default();
+            let mut link_defs_used = HashSet::default();
+            for reference in references.iter() {
+                if let Reference::LinkReference(link) = reference {
+                    let markdown = references.markdown();
+                    let id = to_id(&markdown[link.id.start..link.id.end]);
+                    match link.kind {
+                        LinkReferenceKind::Image => {
+                            image_defs.insert(id);
+                        }
+                        LinkReferenceKind::Link => {
+                            link_defs_used.insert(id);
+                        }
+                    }
+                }
+            }
             let mut mappings = Vec::new();
             #[allow(clippy::case_sensitive_file_extension_comparisons)]
             for reference in references.iter() {
@@ -217,7 +248,11 @@ impl<'a> Issues<'a> {
                     if !href.starts_with("http://")
                         && !href.starts_with("https://")
                     {
-                        mappings.push((link.href, href));
+                        mappings.push((
+                            link.href,
+                            href,
+                            link.kind == LinkKind::Image,
+                        ));
                     }
                 }
                 if let Reference::LinkDefinition(link) = reference {
@@ -226,7 +261,12 @@ impl<'a> Issues<'a> {
                     if !href.starts_with("http://")
                         && !href.starts_with("https://")
                     {
-                        mappings.push((link.href, href));
+                        let id = to_id(
+                            &references.markdown()[link.id.start..link.id.end],
+                        );
+                        let image = image_defs.contains(&id)
+                            && !link_defs_used.contains(&id);
+                        mappings.push((link.href, href, image));
                     }
                 }
             }
@@ -358,13 +398,39 @@ impl<'a> Issues<'a> {
             }
         }
 
+        // Index the source paths once, so that images can be looked up
+        let sources: HashSet<&str> =
+            sources.iter().map(String::as_str).collect();
+
         // Check links across pages for issues
         for (base, mappings) in link_map {
             let base_path = Path::new(base.as_str());
-            for (span, href) in mappings {
+            for (span, href, image) in mappings {
                 // Network-path references are external URLs. Rooted paths are
                 // resolved from docs_dir only when the MkDocs setting is enabled.
                 if href.starts_with("//") {
+                    continue;
+                }
+                if image {
+                    if is_external_href(href) {
+                        continue;
+                    }
+                    let path =
+                        href.split_once('?').map_or(href, |(path, _)| path);
+                    let path =
+                        path.split_once('#').map_or(path, |(path, _)| path);
+                    let path = decode_markdown_href(path);
+                    if path.is_empty() {
+                        continue;
+                    }
+                    let link = resolve_image(base_path, &path);
+                    if !sources.contains(link.as_str()) {
+                        issues.push(Issue::InvalidImage {
+                            path: base.clone(),
+                            span,
+                            href: link,
+                        });
+                    }
                     continue;
                 }
                 if let Some((path, anchor)) = href.split_once('#') {
@@ -543,6 +609,12 @@ impl<'a> Issues<'a> {
                     }
                     ReportKind::Warning
                 }
+                Issue::InvalidImage { .. } => {
+                    if !validation.invalid_links {
+                        continue;
+                    }
+                    ReportKind::Warning
+                }
             };
 
             // Determine the label message and color
@@ -573,6 +645,9 @@ impl<'a> Issues<'a> {
                 }
                 Issue::InvalidLinkAnchor { .. } => {
                     ("anchor does not exist", Color::Yellow)
+                }
+                Issue::InvalidImage { .. } => {
+                    ("image does not exist", Color::Yellow)
                 }
             };
 
@@ -754,6 +829,41 @@ fn resolve_link(
     to_slash(path)
 }
 
+/// Resolves an image destination to a path inside the documentation.
+///
+/// Rooted destinations always point to the root of the documentation, because
+/// the documentation directory is published as the root of the site. They are
+/// therefore independent of the setting for rooted page links, which can also
+/// refer to the root of the site.
+fn resolve_image(base: &Path, href: &str) -> String {
+    let path = match href.strip_prefix('/') {
+        Some(href) => normalize(PathBuf::from(href)),
+        None => resolve_relative(base, href),
+    };
+    let path = path
+        .to_str()
+        .expect("a path constructed from UTF-8 link text remains UTF-8");
+    to_slash(path)
+}
+
+/// Returns whether a link destination leaves the documentation.
+///
+/// Network-path references and absolute URLs point outside of the sources, so
+/// they are never resolved against the documentation directory.
+fn is_external_href(href: &str) -> bool {
+    if href.starts_with("//") {
+        return true;
+    }
+    let Some((scheme, _)) = href.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|char| char.is_ascii_alphabetic())
+        && chars.all(|char| {
+            char.is_ascii_alphanumeric() || matches!(char, '+' | '-' | '.')
+        })
+}
+
 /// Returns whether a URL path points directly to a Markdown file.
 fn is_markdown_path(path: &str) -> bool {
     // Trailing slashes are accepted for MkDocs compatibility.
@@ -835,8 +945,8 @@ fn to_slash(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        autoref_id, code_span_contents, decode_markdown_href,
-        is_invalid_markdown_path, is_markdown_path,
+        autoref_id, code_span_contents, decode_markdown_href, is_external_href,
+        is_invalid_markdown_path, is_markdown_path, resolve_image,
     };
     use crate::python::collector::reference::{
         LinkReference, LinkReferenceKind,
@@ -921,6 +1031,34 @@ mod tests {
         assert!(!is_invalid_markdown_path(""));
         assert!(!is_invalid_markdown_path("target/"));
         assert!(!is_invalid_markdown_path("target.mdx/"));
+    }
+
+    #[test]
+    fn external_hrefs_are_not_resolved_against_the_documentation() {
+        // Absolute URLs and network-path references point outside of docs.
+        assert!(is_external_href("https://example.com/image.png"));
+        assert!(is_external_href("http://example.com/image.png"));
+        assert!(is_external_href("data:image/png;base64,AAAA"));
+        assert!(is_external_href("mailto:user@example.com"));
+        assert!(is_external_href("//cdn.example.com/image.png"));
+
+        // Relative and rooted paths are resolved against the documentation.
+        assert!(!is_external_href("assets/image.png"));
+        assert!(!is_external_href("../image.png"));
+        assert!(!is_external_href("/assets/image.png"));
+        assert!(!is_external_href("image.png?v=1"));
+    }
+
+    #[test]
+    fn images_resolve_rooted_paths_from_the_documentation() {
+        let base = std::path::Path::new("guide/page.md");
+
+        // Relative paths are resolved against the containing page.
+        assert_eq!(resolve_image(base, "../assets/a.png"), "assets/a.png");
+        assert_eq!(resolve_image(base, "a.png"), "guide/a.png");
+
+        // Rooted paths always start at the root of the documentation.
+        assert_eq!(resolve_image(base, "/assets/a.png"), "assets/a.png");
     }
 
     #[test]

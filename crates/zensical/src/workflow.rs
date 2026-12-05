@@ -478,7 +478,14 @@ impl Main {
         );
         privacy
             .setup(&(resource_assets, template_assets, page_assets).coalesce());
-        validate(&self.config, self.strict, &files, &page, &unresolved);
+        validate(
+            &self.config,
+            self.strict,
+            &files,
+            &inputs,
+            &page,
+            &unresolved,
+        );
     }
 }
 
@@ -663,10 +670,33 @@ fn collect_references(
         })
 }
 
+/// Collect the paths of all sources that images may reference.
+///
+/// Images are not limited to pages, so every file of the documentation is a
+/// valid target. Excluded files are retained here, because exclusion only
+/// controls what is published, not what a page may reference.
+fn collect_source_paths(
+    config: &Config, sources: &Stream<Id, Input>,
+) -> Signal<Id, Vec<String>> {
+    let docs = config.project.docs_dir.clone();
+    sources
+        .map(move |id: &Id, _: &Input| {
+            if id.context() == docs {
+                vec![id.location().to_string()]
+            } else {
+                Vec::new()
+            }
+        })
+        .reduce(|files: &dyn Collection<Key<Id>, Vec<String>>| {
+            Some(files.values().flatten().cloned().collect::<Vec<_>>())
+        })
+}
+
 /// Validate references and autorefs after every current page has rendered.
 fn validate(
     config: &Config, strict: bool, files: &Stream<Id, Input>,
-    pages: &Stream<Id, Page>, unresolved: &Stream<Id, UnresolvedAutorefs>,
+    sources: &Stream<Id, Input>, pages: &Stream<Id, Page>,
+    unresolved: &Stream<Id, UnresolvedAutorefs>,
 ) {
     let validation = config.project.validation.clone();
     if !validation.is_enabled() {
@@ -678,20 +708,28 @@ fn validate(
         page.content.parse::<Anchors>().map_err(anyhow::Error::from)
     });
     let pages = (references, anchors, unresolved.clone()).join();
+    let sources = collect_source_paths(config, sources);
 
     // This reduction is downstream of rendering, so its terminal is reached
     // only after every page in the settled relation produced a result.
-    let _ = pages.reduce(
+    let _ = pages.product(&sources).reduce(
         move |pages: &dyn Collection<
             Key<Id>,
-            (SharedReferences, Anchors, UnresolvedAutorefs),
+            ((SharedReferences, Anchors, UnresolvedAutorefs), Vec<String>),
         >| {
             // Keep this as a borrowed iterator. Validation only needs the
             // settled relation for the duration of this invocation, so
             // materializing owned tuples would duplicate all anchor and
             // unresolved-autoref data at peak.
+            let sources = pages
+                .values()
+                .next()
+                .map(|(_, sources)| sources.as_slice())
+                .unwrap_or_default();
+
             let issues = Issues::new(
-                pages.iter(),
+                pages.iter().map(|(key, (page, _))| (key, page)),
+                sources,
                 validation.absolute_links_relative_to_docs,
             );
             issues.print(&validation, strict)?;
