@@ -29,6 +29,7 @@ import hashlib
 import importlib
 import os
 import pickle
+import posixpath
 import re
 import sys
 import warnings
@@ -1638,6 +1639,21 @@ def _is_index(path: str) -> bool:
     return os.path.basename(path) in ("index.md", "README.md")
 
 
+def _normalize_nav_path(path: str) -> str:
+    """Normalize a relative Markdown path in the navigation.
+
+    MkDocs looks up navigation entries with `os.path.normpath`, so entries
+    like `./index.md` or `guide/../index.md` refer to `index.md`. URLs and
+    absolute paths are returned unchanged.
+    """
+    if not path.endswith(".md") or path.startswith("/"):
+        return path
+    url = urlsplit(path)
+    if url.scheme or url.netloc:
+        return path
+    return posixpath.normpath(path)
+
+
 def _convert_nav(nav: list) -> list:
     """Convert MkDocs navigation."""
     return [_convert_nav_item(entry) for entry in nav]
@@ -1649,6 +1665,7 @@ def _convert_nav_item(item: str | dict | list) -> dict | list:
     We need to annotate each item with a title, URL, icon, and children.
     """
     if isinstance(item, str):
+        item = _normalize_nav_path(item)
         return {
             "title": None,
             "url": item,
@@ -1663,13 +1680,14 @@ def _convert_nav_item(item: str | dict | list) -> dict | list:
     if isinstance(item, dict):
         for title, value in item.items():
             if isinstance(value, str):
+                url = _normalize_nav_path(value.strip())
                 return {
                     "title": str(title),
-                    "url": value.strip(),
+                    "url": url,
                     "canonical_url": None,
                     "meta": None,
                     "children": [],
-                    "is_index": _is_index(value.strip()),
+                    "is_index": _is_index(url),
                     "active": False,
                 }
             if isinstance(value, list):
