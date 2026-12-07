@@ -34,9 +34,7 @@ WORKDIR /build
 RUN apk upgrade --no-cache -a
 RUN apk add --no-cache \
     curl \
-    git \
     gcc \
-    libffi-dev \
     musl-dev \
     uv
 
@@ -84,6 +82,9 @@ RUN apk upgrade --no-cache -a \
 # -----------------------------------------------------------------------------
 
 FROM runtime AS image
+
+# Supply executables used by Git-backed plugins and PNG optimization.
+RUN apk add --no-cache git pngquant
 
 # Cache runtime dependencies independently of changes to the application wheel.
 COPY --from=build /dist/requirements.txt /tmp/requirements.txt
