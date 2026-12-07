@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import time
+from base64 import b64encode
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 from urllib.parse import quote, urljoin
@@ -102,6 +103,121 @@ def test_saved_notebook_is_page_with_toc_and_output(
         styles = site / "assets/stylesheets" / variant
         stylesheet = next(styles.glob("main.*.css"))
         assert ".jupyter-wrapper" in stylesheet.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("cache", [False, True])
+def test_notebook_images_use_cell_attachments(
+    tmp_path: Path, cache: bool
+) -> None:
+    # The same attachment name is used for different images in separate cells.
+    png = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlE"
+        "QVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    )
+    gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    svg = b64encode(
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+    ).decode("ascii")
+    attachments = [
+        ("image/png", png),
+        ("image/gif", gif),
+        ("image/svg+xml", svg),
+    ]
+    notebook = _notebook(saved_output=False)
+    notebook["cells"] = []
+    for index, (mime_type, data) in enumerate(attachments):
+        notebook["cells"].append({
+            "cell_type": "markdown",
+            "id": f"image-{index}",
+            "metadata": {},
+            "source": [
+                "# Pictures\n\n",
+                f'![Image {index}](attachment:picture "Caption")\n',
+            ],
+            "attachments": {"picture": {mime_type: data}},
+        })
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "index.md").write_text("# Home\n", encoding="utf-8")
+    source = docs / "demo.ipynb"
+    source.write_text(json.dumps(notebook), encoding="utf-8")
+    options = (
+        f":\n      cache: {str(cache).lower()}\n"
+        f"      cache_dir: {tmp_path / 'cache'}"
+    )
+
+    site = _build(tmp_path, options)
+
+    page_html = (site / "demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(page_html, "html.parser")
+    images = page.select(".jupyter-wrapper img")
+    assert [image["src"] for image in images] == [
+        f"data:{mime_type};base64,{data}" for mime_type, data in attachments
+    ]
+    assert [image["alt"] for image in images] == [
+        "Image 0", "Image 1", "Image 2"
+    ]
+    assert [image["title"] for image in images] == ["Caption"] * 3
+    headings = page.select(".jupyter-wrapper h1")
+    assert [heading["id"] for heading in headings] == [
+        "pictures", "pictures_1", "pictures_2"
+    ]
+
+    if cache:
+        # A cached page must be refreshed when attachment bytes are changed.
+        notebook["cells"][0]["attachments"]["picture"] = {"image/svg+xml": svg}
+        source.write_text(json.dumps(notebook), encoding="utf-8")
+
+        _build(tmp_path, options, clean=False)
+
+        updated_html = (site / "demo/index.html").read_text("utf-8")
+        updated = BeautifulSoup(updated_html, "html.parser")
+        images = updated.select(".jupyter-wrapper img")
+        assert [image["src"] for image in images] == [
+            f"data:image/svg+xml;base64,{svg}",
+            f"data:image/gif;base64,{gif}",
+            f"data:image/svg+xml;base64,{svg}",
+        ]
+
+
+def test_notebook_attachments_are_not_shared_between_cells(
+    tmp_path: Path,
+) -> None:
+    converter = pytest.importorskip("nbconvert.filters.markdown_mistune")
+    gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
+    # The attachment must first be resolved successfully in its own cell.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"] = [
+        {
+            "cell_type": "markdown",
+            "id": "with-attachment",
+            "metadata": {},
+            "source": ["![Image](attachment:picture)\n"],
+            "attachments": {"picture": {"image/gif": gif}},
+        },
+    ]
+    source = tmp_path / "demo.ipynb"
+    source.write_text(json.dumps(notebook), encoding="utf-8")
+    options = json.dumps(_normalize_jupyter({"cache": False}))
+    rendered = jupyter.render(str(source), options)
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    assert page.select_one("img")["src"] == f"data:image/gif;base64,{gif}"
+
+    # That attachment must not be resolved in a cell with no attachments.
+    notebook["cells"].append({
+        "cell_type": "markdown",
+        "id": "without-attachment",
+        "metadata": {},
+        "source": ["![Missing](attachment:picture)\n"],
+    })
+    source.write_text(json.dumps(notebook), encoding="utf-8")
+
+    with pytest.raises(
+        converter.InvalidNotebook, match="missing attachment: picture"
+    ):
+        jupyter.render(str(source), options)
 
 
 def test_source_and_data_files_are_published_beside_page(

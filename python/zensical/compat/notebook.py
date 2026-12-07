@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import jupytext
 import mistune
 from bs4 import BeautifulSoup
+from jinja2 import pass_context
 from markdown.extensions.toc import nest_toc_tokens, slugify, unique
 from nbconvert.exporters import HTMLExporter
 from nbconvert.filters.highlight import _pygments_highlight
@@ -22,6 +23,8 @@ from pygments.formatters import HtmlFormatter
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from jinja2.runtime import Context
 
 TEMPLATES = Path(__file__).parent / "notebook_templates" / "notebook"
 
@@ -143,6 +146,13 @@ def render(
     # One renderer is shared across cells so heading IDs remain unique.
     renderer = _NotebookMarkdown(options["toc_depth"])
     markdown_parser = MarkdownWithMath(renderer=renderer)
+
+    @pass_context
+    def markdown_html(context: Context, source: str) -> str:
+        """Render a cell with its own attachments and shared heading IDs."""
+        renderer.attachments = context.get("cell", {}).get("attachments", {})
+        return markdown_parser.render(source)
+
     exporter_options = {}
     if options["custom_mathjax_url"]:
         exporter_options["mathjax_url"] = options["custom_mathjax_url"]
@@ -155,7 +165,7 @@ def render(
             "highlight_code": _highlight(
                 language, options["highlight_extra_classes"]
             ),
-            "markdown2html": markdown_parser.render,
+            "markdown2html": markdown_html,
             "clean_html": lambda value: (
                 value.decode() if isinstance(value, bytes) else str(value)
             ),
