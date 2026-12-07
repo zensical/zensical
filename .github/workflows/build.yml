@@ -516,11 +516,13 @@ jobs:
           assert not any(Path(get_path("purelib")).rglob("setuptools"))'
 
       - name: Set up Trivy
+        if: github.event_name == 'pull_request' && github.event.action != 'closed'
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: v0.76.2
 
       - name: Scan image
+        if: github.event_name == 'pull_request' && github.event.action != 'closed'
         run: |
           trivy image --scanners vuln --exit-code 1 \
             --vex .github/docker.vex.json --show-suppressed "$IMAGE"

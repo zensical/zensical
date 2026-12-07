@@ -74,13 +74,17 @@ struct Facts {
 }
 impl Value for Facts {}
 
-#[derive(Clone, Debug, Default)]
+/// The full index is shared because a clone is retained per page by `product`.
+#[derive(Clone, Debug)]
+struct SharedIndex(Arc<Index>);
+impl Value for SharedIndex {}
+
+#[derive(Debug, Default)]
 struct Index {
     pages: BTreeMap<String, Blame>,
     site: Blame,
     fallback: BTreeSet<String>,
 }
-impl Value for Index {}
 
 impl GitAuthors {
     /// Validated settings are retained without importing the Python plugin.
@@ -145,12 +149,12 @@ impl GitAuthors {
                     entry.lines += author.lines;
                 }
             }
-            Some(index)
+            Some(SharedIndex(Arc::new(index)))
         });
         let plugin = self.clone();
         pages.product(&index).map(
-            move |page: &PageDescriptor, index: &Index| {
-                plugin.apply(page, index)
+            move |page: &PageDescriptor, index: &SharedIndex| {
+                plugin.apply(page, &index.0)
             },
         )
     }
@@ -472,4 +476,52 @@ pub fn replace(
             })
             .into_owned()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use zrx::stream::function::Collection;
+    use zrx::stream::{run, Change, Key};
+
+    use super::{Blame, Index, SharedIndex};
+
+    #[test]
+    fn site_index_is_shared_across_page_products() {
+        // A complete site index is broadcast to every page before rendering.
+        let index = SharedIndex(Arc::new(Index {
+            pages: BTreeMap::from([
+                ("index.md".into(), Blame::default()),
+                ("other.md".into(), Blame::default()),
+            ]),
+            ..Index::default()
+        }));
+        let shared = index.clone();
+        let output = run::<u64, _>(|scope| {
+            let pages = scope.iter([
+                (1_u64, String::from("index.md")),
+                (2_u64, String::from("other.md")),
+            ]);
+            let index =
+                pages.reduce(move |_: &dyn Collection<Key<u64>, String>| {
+                    Some(shared.clone())
+                });
+            pages.product(&index)
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+        // The same index must be retained for all pages, without deep copies.
+        assert_eq!(output.len(), 2);
+        for change in output {
+            let Change::Insert(_, (source, shared)) = change else {
+                panic!("expected a page with its site index");
+            };
+
+            assert!(shared.0.pages.contains_key(&source));
+            assert!(Arc::ptr_eq(&index.0, &shared.0));
+        }
+    }
 }
