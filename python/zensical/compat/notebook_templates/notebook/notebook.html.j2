@@ -3,21 +3,58 @@
 {% from "base/mathjax.html.j2" import mathjax %}
 
 {% block header %}
+  {% set fragment %}
   {% if resources.zensical.include_requirejs %}
     <script src="{{ resources.require_js_url }}"></script>
   {% endif %}
   {% if "widgets" in nb.metadata %}
     {{ jupyter_widgets(resources.jupyter_widgets_base_url, resources.html_manager_semver_range, resources.widget_renderer_url) }}
   {% endif %}
-  {{ mathjax(resources.mathjax_url) }}
-  {{ mermaid_js(resources.mermaid_js_url) }}
+  {% if resources.zensical.markdown_cell_processor == "jupyter" %}
+    {{ mathjax(resources.mathjax_url) }}
+    {{ mermaid_js(resources.mermaid_js_url) }}
+  {% endif %}
+  {% endset %}
+  {{ (fragment | protect_html) if resources.zensical.markdown_cell_processor == "mkdocs" else fragment }}
 {% endblock header %}
 
 {% block body_header %}
-<div class="jupyter-wrapper">
+<div class="jupyter-wrapper" {% if resources.zensical.markdown_cell_processor == "mkdocs" %}markdown="block"{% endif %}>
   <div class="jp-Notebook" data-jp-theme-light="{{ 'false' if resources.theme == 'dark' else 'true' }}"
-       data-jp-theme-name="JupyterLab {{ 'Dark' if resources.theme == 'dark' else 'Light' }}">
+       data-jp-theme-name="JupyterLab {{ 'Dark' if resources.theme == 'dark' else 'Light' }}"
+       {% if resources.zensical.markdown_cell_processor == "mkdocs" %}markdown="block"{% endif %}>
 {% endblock body_header %}
+
+{% block markdowncell scoped %}
+  {% if resources.zensical.markdown_cell_processor == "mkdocs" %}
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" markdown="block"
+     data-zensical-attachments="{{ cell.get('attachments', {}) | json_dumps | text_base64 }}">
+<div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput {{ celltags(cell) }}" markdown="block" data-mime-type="text/markdown">
+
+{{ cell.source }}
+
+</div>
+</div>
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock markdowncell %}
+
+{% block codecell %}
+  {% if resources.zensical.markdown_cell_processor == "mkdocs" %}
+{{ super() | protect_html }}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock codecell %}
+
+{% block rawcell %}
+  {% if resources.zensical.markdown_cell_processor == "mkdocs" %}
+{{ super() | protect_html }}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock rawcell %}
 
 {% set cell_ids = namespace(next=0) %}
 {% block input %}
@@ -46,8 +83,11 @@
 {% endblock body_footer %}
 
 {% block footer %}
+  {% set fragment %}
   {% set kind = 'application/vnd.jupyter.widget-state+json' %}
   {% if kind in nb.metadata.get('widgets', {}) %}
     <script type="{{ kind }}">{{ nb.metadata.widgets[kind] | json_dumps | escape_html_script }}</script>
   {% endif %}
+  {% endset %}
+  {{ (fragment | protect_html) if resources.zensical.markdown_cell_processor == "mkdocs" else fragment }}
 {% endblock footer %}

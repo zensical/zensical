@@ -24,6 +24,7 @@ struct Notebook {
     content: String,
     toc: Vec<Section>,
     title: Option<String>,
+    meta: BTreeMap<String, Dynamic>,
 }
 
 /// Whether the configured plugin claims a file.
@@ -42,22 +43,28 @@ pub fn matches(config: &JupyterPlugin, path: &Path) -> Result<bool> {
 
 /// Convert a notebook with the upstream nbconvert implementation.
 pub fn render(
-    config: &JupyterPlugin, path: &Path, meta: BTreeMap<String, Dynamic>,
+    config: &JupyterPlugin, path: &Path, source: &SourcePath, url: &str,
+    meta: BTreeMap<String, Dynamic>,
 ) -> Result<(Markdown, Option<String>)> {
     let options = serde_json::to_string(&config.config)?;
     let path = path.to_string_lossy();
+    let metadata = serde_json::to_string(&meta)?;
     let notebook = Python::attach(|py| {
         py.import("zensical.compat.jupyter")?
-            .call_method1("render", (path.as_ref(), options))?
+            .call_method1(
+                "render",
+                (path.as_ref(), options, source.as_str(), url, metadata),
+            )?
             .extract::<Notebook>()
     })?;
-    let title = meta
+    let title = notebook
+        .meta
         .get("title")
         .filter(|value| !matches!(value, Dynamic::Null))
         .map(ToString::to_string)
         .or(notebook.title);
     Ok((
-        Markdown::from_html(notebook.content, notebook.toc, meta),
+        Markdown::from_html(notebook.content, notebook.toc, notebook.meta),
         title,
     ))
 }

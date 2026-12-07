@@ -153,6 +153,11 @@ impl JupyterPlugin {
     pub fn is_enabled(&self) -> bool {
         matches!(self.config.get("enabled"), Some(Dynamic::Bool(true)))
     }
+
+    /// Whether Markdown cells are processed with the site's Markdown pipeline.
+    pub fn uses_site_markdown(&self) -> bool {
+        matches!(self.config.get("markdown_cell_processor"), Some(Dynamic::String(value)) if value == "mkdocs")
+    }
 }
 
 // ----------------------------------------------------------------------------

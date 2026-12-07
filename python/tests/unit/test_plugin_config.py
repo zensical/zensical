@@ -77,6 +77,24 @@ def _convert_plugins(value: Any) -> dict[str, dict[str, Any]]:
     return config_module._convert_plugins(value, config)
 
 
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+def test_notebook_markdown_processor_configuration(processor: str) -> None:
+    # Both modes are accepted even when optional notebook support is disabled.
+    plugins = _convert_plugins({"mkdocs-jupyter": {
+        "enabled": False, "markdown_cell_processor": processor,
+    }})
+
+    assert plugins["jupyter"]["config"]["markdown_cell_processor"] == processor
+
+
+@pytest.mark.parametrize("processor", [None, False, 1, "other"])
+def test_invalid_notebook_markdown_processor(processor: Any) -> None:
+    with pytest.raises(ConfigurationError, match="markdown_cell_processor"):
+        _convert_plugins({"mkdocs-jupyter": {
+            "enabled": False, "markdown_cell_processor": processor,
+        }})
+
+
 def test_normalizes_defaults_and_complex_options() -> None:
     plugins = _convert_plugins(
         {

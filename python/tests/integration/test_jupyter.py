@@ -16,6 +16,7 @@ from urllib.parse import quote, urljoin
 
 import pytest
 from bs4 import BeautifulSoup
+from yaml import safe_dump
 
 import zensical
 from zensical.compat import jupyter
@@ -128,6 +129,189 @@ def _metadata_project(
     return config
 
 
+def _site_markdown_project(
+    root: Path, notebook: dict, filename: str = "demo.ipynb"
+) -> tuple[Path, dict]:
+    """Create a notebook project with a distinct site Markdown configuration."""
+    docs = root / "docs"
+    docs.mkdir()
+    (docs / "index.md").write_text(
+        '# Home\n\n<div markdown="1">**ordinary raw HTML**</div>\n',
+        encoding="utf-8",
+    )
+    (docs / "target.md").write_text("# Target\n\n## There\n", encoding="utf-8")
+    _write_notebook(docs / filename, notebook)
+    settings = {
+        "site_name": "Notebook Markdown",
+        "markdown_extensions": [
+            "admonition", "attr_list",
+            {"toc": {"separator": "_", "permalink": False, "toc_depth": "2-6"}},
+        ],
+        "plugins": {"mkdocs-jupyter": {
+            "markdown_cell_processor": "mkdocs",
+            "cache_dir": str(root / "cache"),
+        }},
+    }
+    config = root / "mkdocs.yml"
+    config.write_text(safe_dump(settings), encoding="utf-8")
+    return config, settings
+
+
+@pytest.mark.parametrize("extension", ["ipynb", "py", "md"])
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+def test_notebook_markdown_cell_processors(
+    tmp_path: Path, extension: str, processor: str
+) -> None:
+    # Site extensions, reference definitions, and heading IDs are shared across
+    # cells.
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"] = [
+        '# Site **title**\n\n!!! note "Site extension"\n    Notebook note.\n\n',
+        "## Repeated heading\n\n[Across cells][later]\n",
+    ]
+    notebook["cells"].append({
+        "cell_type": "markdown", "id": "later", "metadata": {},
+        "source": ["## Repeated heading\n\n[later]: target.md#there\n"],
+    })
+    filename = f"demo.{extension}"
+    config, settings = _site_markdown_project(tmp_path, notebook, filename)
+    settings["plugins"]["mkdocs-jupyter"]["markdown_cell_processor"] = processor
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    content = page.select_one(".jupyter-wrapper")
+    assert content is not None
+    assert content.select_one(".jp-CodeCell") is not None
+    if extension == "ipynb":
+        output = content.select_one(".jp-OutputArea-output")
+        assert output is not None
+        assert output.get_text(strip=True) == "2"
+    if processor == "mkdocs":
+        note = content.select_one(".admonition.note")
+        assert note is not None
+        assert "Notebook note." in note.get_text()
+        assert [_string_attribute(h, "id") for h in content.select("h2")] == [
+            "repeated_heading", "repeated_heading_1"
+        ]
+        links = {
+            link.get_text(): _string_attribute(link, "href")
+            for link in content.select("a[href]")
+        }
+        assert links["Across cells"] == "../target/#there"
+        toc = page.select(".md-nav--secondary a[href]")
+        expected_anchors = {"#repeated_heading", "#repeated_heading_1"}
+        assert {link["href"] for link in toc} >= expected_anchors
+    else:
+        assert content.select_one(".admonition") is None
+        assert "!!! note" in content.get_text()
+        assert [_string_attribute(h, "id") for h in content.select("h2")] == [
+            "repeated-heading", "repeated-heading_1"
+        ]
+    assert page.title is not None
+    assert page.title.get_text() == "Site title - Notebook Markdown"
+    assert "data-zensical-attachments" not in html
+    assert "zensical:notebook-html" not in html
+
+    # Notebook-only Markdown extensions must not be added to ordinary pages.
+    home = (tmp_path / "site/index.html").read_text("utf-8")
+    assert "**ordinary raw HTML**" in home
+
+
+def test_site_markdown_refreshes_cached_notebooks(tmp_path: Path) -> None:
+    # Macros are rendered freshly. Literal code and outputs must be preserved.
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"] = [
+        "# {{ message }}\n\nValue: {{ message }}\nLine two\n"
+    ]
+    notebook["cells"][1]["source"] = ["print('{{ message }}')"]
+    notebook["cells"][1]["outputs"] = [{
+        "output_type": "display_data", "metadata": {},
+        "data": {"text/html": (
+            '<div id="rich-output">'
+            '<h2 id="output-heading">{{ message }}</h2>'
+            '<p>**literal output**</p></div>'
+        )},
+    }]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    settings["plugins"]["macros"] = {}
+    settings["extra"] = {"message": "FIRST"}
+    config.write_text(safe_dump(settings), encoding="utf-8")
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    # Both the site configuration and Markdown extensions can change on a hit.
+    settings["extra"]["message"] = "SECOND"
+    settings["markdown_extensions"].append("nl2br")
+    config.write_text(safe_dump(settings), encoding="utf-8")
+    with patch("zensical.compat.notebook.render") as converter:
+        zensical.build(str(config), {"clean": False, "strict": True})
+        converter.assert_not_called()
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    content = page.select_one(".jupyter-wrapper")
+    assert content is not None
+    markdown_cell = content.select_one(".jp-MarkdownCell")
+    assert markdown_cell is not None
+    assert "Value: SECOND" in markdown_cell.get_text()
+    assert markdown_cell.select_one("br") is not None
+    assert page.title is not None
+    assert page.title.get_text() == "SECOND - Notebook Markdown"
+    code = content.select_one(".jp-CodeCell")
+    assert code is not None
+    input_code = code.select_one(".jp-InputArea pre")
+    assert input_code is not None
+    assert input_code.get_text(strip=True) == "print('{{ message }}')"
+    output = content.select_one("#rich-output")
+    assert output is not None
+    assert output.get_text() == "{{ message }}**literal output**"
+    assert "#output-heading" not in {
+        link["href"] for link in page.select(".md-nav--secondary a[href]")
+    }
+    assert "zensical:notebook-html" not in html
+
+
+def test_site_markdown_supports_mkdocstrings(tmp_path: Path) -> None:
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"] = ["# Notebook\n\n[Target][sample.Target]\n"]
+    notebook["cells"].append({
+        "cell_type": "markdown", "id": "api", "metadata": {},
+        "source": ["::: sample.Target\n"],
+    })
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    (tmp_path / "sample.py").write_text(
+        'class Target:\n    """First documentation."""\n', encoding="utf-8"
+    )
+    settings["plugins"]["mkdocstrings"] = {
+        "handlers": {"python": {"paths": ["."], "options": {
+            "show_root_heading": True, "show_source": False,
+        }}},
+    }
+    config.write_text(safe_dump(settings), encoding="utf-8")
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    # Handler output and references must be rebuilt from cached nbconvert HTML.
+    (tmp_path / "sample.py").write_text(
+        'class Target:\n    """Updated documentation."""\n', encoding="utf-8"
+    )
+    with patch("zensical.compat.notebook.render") as converter:
+        zensical.build(str(config), {"clean": False, "strict": True})
+        converter.assert_not_called()
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    target = page.select_one(".autorefs[href]")
+    target_url = _string_attribute(target, "href")
+    resolved_url = urljoin("https://example.test/demo/", target_url)
+    assert resolved_url == "https://example.test/demo/#sample.Target"
+    assert page.select_one('[id="sample.Target"]') is not None
+    assert "Updated documentation." in html
+    assert "First documentation." not in html
+    assert "::: sample.Target" not in html
+
+
 @pytest.mark.parametrize("extension", ["ipynb", "py", "md"])
 @pytest.mark.parametrize("metadata_only", [False, True])
 def test_notebook_frontmatter_is_available_as_page_metadata(
@@ -203,12 +387,14 @@ def test_notebook_frontmatter_is_available_as_page_metadata(
         ("", None, True, "Demo"),
     ],
 )
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
 def test_notebook_metadata_title_precedence(
     tmp_path: Path,
     frontmatter: str,
     nav_title: str | None,
     ignore_h1: bool,
     expected: str,
+    processor: str,
 ) -> None:
     # Navigation and metadata titles take precedence over the optional H1.
     docs = tmp_path / "docs"
@@ -220,7 +406,10 @@ def test_notebook_metadata_title_precedence(
         tmp_path,
         "demo.ipynb",
         nav_title=nav_title,
-        settings=f"      ignore_h1_titles: {str(ignore_h1).lower()}\n",
+        settings=(
+            f"      ignore_h1_titles: {str(ignore_h1).lower()}\n"
+            f"      markdown_cell_processor: {processor}\n"
+        ),
     )
 
     zensical.build(str(config), {"clean": True, "strict": False})
@@ -411,8 +600,9 @@ def test_saved_notebook_is_page_with_toc_and_output(
 
 
 @pytest.mark.parametrize("cache", [False, True])
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
 def test_notebook_images_use_cell_attachments(
-    tmp_path: Path, cache: bool
+    tmp_path: Path, cache: bool, processor: str
 ) -> None:
     # The same attachment name is used for different images in separate cells.
     png = (
@@ -451,6 +641,7 @@ def test_notebook_images_use_cell_attachments(
     source.write_text(json.dumps(notebook), encoding="utf-8")
     options = (
         f":\n      cache: {str(cache).lower()}\n"
+        f"      markdown_cell_processor: {processor}\n"
         f"      cache_dir: {tmp_path / 'cache'}"
     )
 
@@ -648,8 +839,9 @@ def test_notebook_url_includes_site_base_path(
     assert (tmp_path / "site" / "demo" / "demo.ipynb").is_file()
 
 
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
 def test_execute_refreshes_missing_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, processor: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
     docs = tmp_path / "docs"
@@ -660,7 +852,8 @@ def test_execute_refreshes_missing_output(
     )
     site = _build(
         tmp_path,
-        ":\n      execute: true\n      allow_errors: false\n      cache: false",
+        ": {execute: true, allow_errors: false, cache: false,"
+        f" markdown_cell_processor: {processor}}}",
     )
     assert ">2<" in (site / "demo" / "index.html").read_text("utf-8")
 
@@ -697,12 +890,13 @@ def test_custom_cache_hits_and_evicts_stale_entries(
 
 
 @pytest.mark.parametrize("directory_urls", [True, False])
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
 @pytest.mark.parametrize(
     "filename",
     ["demo.ipynb", "index.ipynb", "README.ipynb", "café 100%.ipynb"],
 )
 def test_notebook_links_follow_admitted_page_routes(
-    tmp_path: Path, directory_urls: bool, filename: str
+    tmp_path: Path, directory_urls: bool, filename: str, processor: str
 ) -> None:
     # Links are exchanged between Markdown, notebooks, and downloadable files.
     docs = tmp_path / "docs"
@@ -728,11 +922,19 @@ def test_notebook_links_follow_admitted_page_routes(
             "[External](https://example.org/)\n\n[Root](/global.png)\n"
         )
     ]
+    notebook["cells"][1]["outputs"] = [{
+        "output_type": "display_data", "metadata": {},
+        "data": {"text/html": (
+            '<a href="../other.ipynb#notebook-title">Output link</a>'
+            '<img src="image.png" alt="Output image">'
+        )},
+    }]
     (guide / filename).write_text(json.dumps(notebook), encoding="utf-8")
     config = tmp_path / "mkdocs.yml"
     config.write_text(
         f"site_name: Links\nuse_directory_urls: {str(directory_urls).lower()}\n"
         "plugins:\n  - mkdocs-jupyter:\n      cache: false\n"
+        f"      markdown_cell_processor: {processor}\n"
         '      include: ["*.ipynb"]\n      ignore: ["skip.ipynb"]\n',
         encoding="utf-8",
     )
@@ -769,9 +971,13 @@ def test_notebook_links_follow_admitted_page_routes(
     assert absolute_links["Home"] == expected_home
     assert absolute_links["Other"] == expected_other
     assert absolute_links["Raw"] == f"https://example.test/{other}"
+    assert absolute_links["Output link"] == expected_other
     assert absolute_links["Script"] == "https://example.test/guide/script.py"
     assert absolute_links["Ignored"] == "https://example.test/guide/skip.ipynb"
     image = content.select_one("img[alt=Image]")
+    image_url = _string_attribute(image, "src")
+    assert urljoin(base, image_url) == "https://example.test/guide/image.png"
+    image = content.select_one('img[alt="Output image"]')
     image_url = _string_attribute(image, "src")
     assert urljoin(base, image_url) == "https://example.test/guide/image.png"
     assert links["Local"] == "#links"

@@ -2377,6 +2377,7 @@ def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
         "ignore": [],
         "execute": False,
         "execute_ignore": [],
+        "markdown_cell_processor": "jupyter",
         "theme": "",
         "kernel_name": "",
         "include_source": False,
@@ -2435,8 +2436,13 @@ def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
             "highlight_extra_classes",
             "custom_mathjax_url",
             "cache_dir",
+            "markdown_cell_processor",
         ),
     )
+    if value["markdown_cell_processor"] not in ("jupyter", "mkdocs"):
+        raise ConfigurationError(
+            "mkdocs-jupyter markdown_cell_processor must be jupyter or mkdocs"
+        )
     if isinstance(value["toc_depth"], bool) or not isinstance(
         value["toc_depth"], int
     ):

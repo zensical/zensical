@@ -68,42 +68,48 @@ def matches(path: str, options: str) -> bool:
     return any(source.match(pattern) for pattern in settings["include"])
 
 
-def render(path: str, options: str) -> dict[str, Any]:
+def render(
+    path: str, options: str, source: str | None = None,
+    url: str | None = None, metadata: str = "{}",
+) -> dict[str, Any]:
     """Return notebook HTML and page structure."""
     from zensical.compat import notebook  # noqa: PLC0415
 
     settings = json.loads(options)
     execute = _execute(path, settings)
     cache_path = None
+    converted: dict[str, Any] | None = None
     if settings["cache"]:
         cache_path = _cache_path(
             settings["cache_dir"], _cache_key(path, settings, execute)
         )
         if cache_path.exists():
             logger.info("Cache hit: %s", path)
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            return {
-                "content": cached["content"],
-                "toc": [_section(token) for token in cached["toc_tokens"]],
-                "title": None
-                if settings["ignore_h1_titles"]
-                else cached["title"],
-            }
-    content, tokens, title = notebook.render(path, settings, execute)
-    if cache_path is not None:
-        logger.info("Cache miss, writing: %s", path)
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(
-            json.dumps(
-                {"content": content, "toc_tokens": tokens, "title": title}
-            ),
-            encoding="utf-8",
+            converted = json.loads(cache_path.read_text(encoding="utf-8"))
+    if converted is None:
+        content, tokens, title = notebook.render(path, settings, execute)
+        converted = {"content": content, "toc_tokens": tokens, "title": title}
+        if cache_path is not None:
+            logger.info("Cache miss, writing: %s", path)
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(converted), encoding="utf-8")
+    if settings["markdown_cell_processor"] == "mkdocs":
+        if source is None or url is None:
+            raise ValueError("Site Markdown requires source path and page URL")
+        # Site extensions are run on nbconvert cache hits too.
+        rendered = notebook.render_markdown(
+            converted["content"], source, url, metadata, settings["toc_depth"]
         )
-    return {
-        "content": content,
-        "toc": [_section(token) for token in tokens],
-        "title": None if settings["ignore_h1_titles"] else title,
-    }
+    else:
+        rendered = {
+            "content": converted["content"],
+            "toc": [_section(token) for token in converted["toc_tokens"]],
+            "title": converted["title"],
+            "meta": json.loads(metadata),
+        }
+    if settings["ignore_h1_titles"]:
+        rendered["title"] = None
+    return rendered
 
 
 def finalize(docs_root: str, options: str) -> None:
@@ -153,8 +159,9 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "include_requirejs",
         "custom_mathjax_url",
         "toc_depth",
+        "markdown_cell_processor",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v3\0")
+    digest = hashlib.sha256(b"zensical-notebook-v4\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")

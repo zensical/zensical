@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import io
 import json
+import re
+from base64 import b64decode, b64encode
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,7 +17,10 @@ import jupytext
 import mistune
 from bs4 import BeautifulSoup
 from jinja2 import pass_context
+from markdown import Extension
 from markdown.extensions.toc import nest_toc_tokens, slugify, unique
+from markdown.preprocessors import Preprocessor
+from markdown.treeprocessors import Treeprocessor
 from nbconvert.exporters import HTMLExporter
 from nbconvert.filters.highlight import _pygments_highlight
 from nbconvert.filters.markdown_mistune import IPythonRenderer, MarkdownWithMath
@@ -26,8 +31,10 @@ from zensical.compat.jupyter import split_front_matter
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from xml.etree.ElementTree import Element
 
     from jinja2.runtime import Context
+    from markdown import Markdown
     from markdown.extensions.toc import _FlatTocToken
 
     class _HeadingToken(_FlatTocToken):
@@ -37,6 +44,101 @@ if TYPE_CHECKING:
 
 
 TEMPLATES = Path(__file__).parent / "notebook_templates" / "notebook"
+_NOTEBOOK_HTML = re.compile(r"<!--zensical:notebook-html:([A-Za-z0-9+/=]+)-->")
+
+
+def _protect_html(content: str) -> str:
+    """Protect nbconvert HTML from site Markdown preprocessors."""
+    if not content.strip():
+        return ""
+    encoded = b64encode(content.encode()).decode("ascii")
+    return f"<!--zensical:notebook-html:{encoded}-->"
+
+
+class _NotebookHtml(Preprocessor):
+    """Restore nbconvert HTML into Python-Markdown's raw HTML stash."""
+
+    def run(self, lines: list[str]) -> list[str]:
+        content = _NOTEBOOK_HTML.sub(
+            lambda match: self.md.htmlStash.store(b64decode(match[1]).decode()),
+            "\n".join(lines),
+        )
+        return content.split("\n")
+
+
+class _NotebookCells(Treeprocessor):
+    """Resolve cell attachments and collect the first Markdown H1 title."""
+
+    def __init__(self, md: Markdown, extension: _NotebookExtension) -> None:
+        super().__init__(md)
+        self.extension = extension
+
+    def run(self, root: Element) -> None:
+        for cell in root.iter("div"):
+            if "jp-MarkdownCell" not in cell.get("class", "").split():
+                continue
+            data = cell.attrib.pop("data-zensical-attachments", "")
+            attachments = json.loads(b64decode(data)) if data else {}
+            renderer = IPythonRenderer(attachments=attachments)
+            for image in cell.iter("img"):
+                source = image.get("src", "")
+                if source.startswith("attachment:"):
+                    embedded = renderer._embed_image_or_attachment(source)
+                    image.set("src", embedded)
+            if self.extension.title is None:
+                heading = next(cell.iter("h1"), None)
+                if heading is not None:
+                    heading = deepcopy(heading)
+                    for child in list(heading):
+                        if "headerlink" in child.get("class", "").split():
+                            heading.remove(child)
+                    self.md.treeprocessors["unescape"].run(heading)
+                    html = self.md.serializer(heading)
+                    for processor in self.md.postprocessors:
+                        html = processor.run(html)
+                    soup = BeautifulSoup(html, "html.parser")
+                    for image in soup.select("img"):
+                        image.replace_with(str(image.get("alt", "")))
+                    self.extension.title = " ".join(soup.get_text().split())
+
+
+class _NotebookExtension(Extension):
+    """Add notebook handling to a single site Markdown conversion."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.title: str | None = None
+
+    def extendMarkdown(self, md: Markdown) -> None:
+        # Macros (35) and whitespace normalization (30) must run before the
+        # stash placeholders are inserted. Rich output links are then handled
+        # by LinksPostprocessor alongside other raw HTML.
+        md.preprocessors.register(_NotebookHtml(md), "notebook_html", 29)
+        cells = _NotebookCells(md, self)
+        md.treeprocessors.register(cells, "notebook_cells", 2)
+
+
+def render_markdown(
+    content: str, source: str, url: str, metadata: str, toc_depth: int
+) -> dict[str, Any]:
+    """Process notebook Markdown with the configured site extensions."""
+    from zensical.markdown.render import render as render_site  # noqa: PLC0415
+
+    extension = _NotebookExtension()
+    rendered = render_site(
+        content, source, url, metadata,
+        extra_extensions=("md_in_html", extension),
+    )
+
+    def limit_depth(sections: list[dict]) -> list[dict]:
+        return [
+            {**section, "children": limit_depth(section["children"])}
+            for section in sections if section["level"] <= toc_depth
+        ]
+
+    rendered["title"] = extension.title
+    rendered["toc"] = limit_depth(rendered["toc"])
+    return rendered
 
 
 class _NotebookExporter(HTMLExporter):
@@ -192,6 +294,7 @@ def render(
                 language, options["highlight_extra_classes"]
             ),
             "markdown2html": markdown_html,
+            "protect_html": _protect_html,
             "clean_html": lambda value: (
                 value.decode() if isinstance(value, bytes) else str(value)
             ),
@@ -207,6 +310,7 @@ def render(
             "zensical": {
                 "include_requirejs": options["include_requirejs"],
                 "source": path,
+                "markdown_cell_processor": options["markdown_cell_processor"],
             },
         },
     )

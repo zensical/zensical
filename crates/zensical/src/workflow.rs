@@ -55,7 +55,7 @@ use crate::compat::mkdocs::{
     },
     resource,
 };
-use crate::config::Config;
+use crate::config::{plugins::JupyterPlugin, Config};
 use crate::path::{PathError, SitePath, SourcePath};
 use crate::python::{Anchors, Issues, References, SharedReferences};
 use crate::structure::document::DocumentHeader;
@@ -1050,6 +1050,8 @@ fn render_markdown(
         let (markdown, title) = jupyter::render(
             plugin,
             &config.docs_root().join(&document.source),
+            &document.source,
+            &route.url,
             document.meta,
         )?;
         let title = navigation_title
@@ -1084,13 +1086,19 @@ fn render_markdown(
     if let Some(content) = git_authors::replace(&markdown.content, &variables) {
         markdown.replace_content(content);
     }
-    let source_url = if notebook {
+    let site_markdown = config
+        .project
+        .plugins
+        .jupyter
+        .as_ref()
+        .is_some_and(JupyterPlugin::uses_site_markdown);
+    let source_url = if notebook && !site_markdown {
         // nbconvert URLs are relative to the source file's directory.
         Uri::from(document.source.as_str()).to_string()
     } else {
         PageRoute::from_source(config, document.source.clone())?.url
     };
-    let content = if notebook {
+    let content = if notebook && !site_markdown {
         html::rebase_urls(&markdown.content, &source_url, &route.url)
     } else {
         let mut links = Links::new(
