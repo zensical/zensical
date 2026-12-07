@@ -221,8 +221,8 @@ impl<'a> Issues<'a> {
             );
 
             // Collect all links for each page for cross-page checking later.
-            // Definitions used by an image are validated like inline images,
-            // so their destination may reference any file, not only a page.
+            // Definitions used by an image are validated like inline images.
+            // Shared definitions are also checked as ordinary page links.
             let mut image_defs = HashSet::default();
             let mut link_defs_used = HashSet::default();
             for reference in references.iter() {
@@ -264,9 +264,14 @@ impl<'a> Issues<'a> {
                         let id = to_id(
                             &references.markdown()[link.id.start..link.id.end],
                         );
-                        let image = image_defs.contains(&id)
-                            && !link_defs_used.contains(&id);
-                        mappings.push((link.href, href, image));
+                        if image_defs.contains(&id) {
+                            mappings.push((link.href, href, true));
+                        }
+                        if !image_defs.contains(&id)
+                            || link_defs_used.contains(&id)
+                        {
+                            mappings.push((link.href, href, false));
+                        }
                     }
                 }
             }

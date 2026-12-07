@@ -176,6 +176,12 @@ struct TemplatePages(Arc<Vec<Page>>);
 
 impl Value for TemplatePages {}
 
+/// Source paths shared across pages during reference validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourcePaths(Arc<Vec<String>>);
+
+impl Value for SourcePaths {}
+
 // ----------------------------------------------------------------------------
 
 /// Rendered page artifact paired with its validation facts.
@@ -677,7 +683,7 @@ fn collect_references(
 /// controls what is published, not what a page may reference.
 fn collect_source_paths(
     config: &Config, sources: &Stream<Id, Input>,
-) -> Signal<Id, Vec<String>> {
+) -> Signal<Id, SourcePaths> {
     let docs = config.project.docs_dir.clone();
     sources
         .map(move |id: &Id, _: &Input| {
@@ -688,7 +694,11 @@ fn collect_source_paths(
             }
         })
         .reduce(|files: &dyn Collection<Key<Id>, Vec<String>>| {
-            Some(files.values().flatten().cloned().collect::<Vec<_>>())
+            // The index is broadcast by product, so its allocation must be
+            // shared to avoid a full copy for every page.
+            Some(SourcePaths(Arc::new(
+                files.values().flatten().cloned().collect::<Vec<_>>(),
+            )))
         })
 }
 
@@ -715,7 +725,7 @@ fn validate(
     let _ = pages.product(&sources).reduce(
         move |pages: &dyn Collection<
             Key<Id>,
-            ((SharedReferences, Anchors, UnresolvedAutorefs), Vec<String>),
+            ((SharedReferences, Anchors, UnresolvedAutorefs), SourcePaths),
         >| {
             // Keep this as a borrowed iterator. Validation only needs the
             // settled relation for the duration of this invocation, so
@@ -724,7 +734,7 @@ fn validate(
             let sources = pages
                 .values()
                 .next()
-                .map(|(_, sources)| sources.as_slice())
+                .map(|(_, sources)| sources.0.as_slice())
                 .unwrap_or_default();
 
             let issues = Issues::new(
