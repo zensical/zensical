@@ -298,6 +298,101 @@ def test_validation_supports_absolute_links_relative_to_docs(
     assert "anchor does not exist" in captured.err
 
 
+def test_validation_reports_missing_images(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Images must reference a file that exists in the documentation."""
+    docs = tmp_path / "docs"
+    assets = docs / "assets"
+    assets.mkdir(parents=True)
+    (assets / "present.png").write_bytes(b"image")
+    (docs / "index.md").write_text(
+        "# Hello\n\n"
+        "![present](assets/present.png)\n\n"
+        "![missing](assets/missing.png)\n\n"
+        "![external](https://example.com/missing.png)\n\n"
+        "![network](//example.com/missing.png)\n\n"
+        "![defined][asset]\n\n"
+        "[asset]: assets/missing.png\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "zensical.toml"
+    config.write_text('[project]\nsite_name = "Test"\n', encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    captured = capfd.readouterr()
+    assert "2 issues found" in captured.err
+    assert "image does not exist" in captured.err
+    assert "page does not exist" not in captured.err
+
+    # Strict builds fail when an image cannot be resolved.
+    with pytest.raises(RuntimeError, match="--strict"):
+        zensical.build(str(config), {"clean": True, "strict": True})
+
+    # Disabling link validation also disables image validation.
+    config.write_text(
+        '[project]\nsite_name = "Test"\n\n'
+        "[project.validation]\ninvalid_links = false\n",
+        encoding="utf-8",
+    )
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    assert "No issues found" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("href", "image_issues", "page_issues", "anchor_issues"),
+    [
+        ("missing.png", 1, 0, 0),
+        ("present.png", 0, 0, 0),
+        ("missing.md", 1, 1, 0),
+        ("present.md#missing", 0, 0, 1),
+    ],
+)
+def test_validation_checks_shared_image_and_link_definitions(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    href: str,
+    image_issues: int,
+    page_issues: int,
+    anchor_issues: int,
+) -> None:
+    """Validate both uses of a shared image and link definition."""
+    # One definition is shared by an image and a download link.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "present.png").write_bytes(b"image")
+    (docs / "present.md").write_text("# Present\n", encoding="utf-8")
+    (docs / "index.md").write_text(
+        "# Hello\n\n"
+        "![Diagram][asset]\n\n"
+        "[Download][asset]\n\n"
+        f"[asset]: {href}\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "zensical.toml"
+    config.write_text('[project]\nsite_name = "Test"\n', encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    # Image checks and page-link checks are retained independently.
+    captured = capfd.readouterr()
+    expected_issues = image_issues + page_issues + anchor_issues
+    assert captured.err.count("Warning:") == expected_issues
+    assert ("image does not exist" in captured.err) == bool(image_issues)
+    assert ("page does not exist" in captured.err) == bool(page_issues)
+    assert ("anchor does not exist" in captured.err) == bool(anchor_issues)
+
+    if expected_issues:
+        # A missing destination or anchor is rejected by a strict build.
+        with pytest.raises(RuntimeError, match="--strict"):
+            zensical.build(str(config), {"clean": True, "strict": True})
+    else:
+        # An existing shared image destination is accepted in strict mode.
+        zensical.build(str(config), {"clean": True, "strict": True})
+
+
 def test_validation_reports_unresolved_autorefs(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:

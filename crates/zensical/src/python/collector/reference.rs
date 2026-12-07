@@ -39,7 +39,9 @@ mod footnote;
 mod link;
 
 pub use footnote::{FootnoteDefinition, FootnoteReference};
-pub use link::{Link, LinkDefinition, LinkReference, LinkReferenceKind};
+pub use link::{
+    Link, LinkDefinition, LinkKind, LinkReference, LinkReferenceKind,
+};
 
 // ----------------------------------------------------------------------------
 // Enums
