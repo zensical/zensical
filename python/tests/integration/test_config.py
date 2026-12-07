@@ -339,6 +339,86 @@ def test_navigation_title_precedes_metadata_and_heading(tmp_path: Path) -> None:
     assert (tmp_path / "site" / "index.html").read_text() == "Configured title"
 
 
+@pytest.mark.parametrize("toml", [False, True], ids=["yaml", "toml"])
+@pytest.mark.parametrize(
+    ("reference", "expected", "resolved"),
+    [
+        ("./page.md", "page/", True),
+        ("././page.md", "page/", True),
+        ("guide/./page.md", "guide/page/", True),
+        ("guide//page.md", "guide/page/", True),
+        ("guide/../page.md", "guide/../page.md", False),
+        ("./missing.md", "./missing.md", False),
+        ("./page.md?lang=en", "./page.md?lang=en", False),
+        ("./page.md#section", "./page.md#section", False),
+        (
+            "./page.md?file=examples/../page.md#examples/../section.md",
+            "./page.md?file=examples/../page.md#examples/../section.md",
+            False,
+        ),
+        (
+            "viewer.html?file=examples/../page.md",
+            "viewer.html?file=examples/../page.md",
+            False,
+        ),
+        ("?file=examples/../page.md", "?file=examples/../page.md", False),
+        ("#examples/../page.md", "#examples/../page.md", False),
+        (
+            "https://example.com/./page.md",
+            "https://example.com/./page.md",
+            False,
+        ),
+        ("//example.com/./page.md", "//example.com/./page.md", False),
+        ("/./page.md", "/./page.md", False),
+    ],
+)
+def test_navigation_path_lookup_matches_mkdocs(
+    tmp_path: Path, toml: bool, reference: str, expected: str, resolved: bool
+) -> None:
+    # Named and shorthand entries are supplied for the same existing page or URL.
+    quoted = json.dumps(reference)
+    if toml:
+        config = _make_toml_project(
+            tmp_path,
+            toml_extra=(
+                f'nav = [{{ Home = "index.md" }}, {{ Configured = {quoted} }}, {quoted}]\n'
+                '[project.theme]\ncustom_dir = "overrides"\nfont = false\n'
+            ),
+        )
+    else:
+        config = _make_yml_project(
+            tmp_path,
+            yml_extra=(
+                "  custom_dir: overrides\n  font: false\n"
+                f"nav:\n  - Home: index.md\n  - Configured: {quoted}\n  - {quoted}"
+            ),
+        )
+    (tmp_path / "docs" / "page.md").write_text("# Heading\n")
+    guide = tmp_path / "docs" / "guide"
+    guide.mkdir()
+    (guide / "page.md").write_text("# Heading\n")
+    custom = _make_custom_dir(tmp_path)
+    (custom / "main.html").write_text(
+        "{{ page.title }}\n"
+        "{% for item in [nav.items[1], nav.items[2]] %}"
+        '{{ item.url | safe }}|{{ "page" if item.meta is not none else "link" }}\n'
+        "{% endfor %}"
+    )
+
+    _build(config)
+
+    # Resolved pages receive their output URL; unresolved links remain unchanged.
+    kind = "page" if resolved else "link"
+    navigation = [f"{expected}|{kind}"] * 2
+    homepage = (tmp_path / "site" / "index.html").read_text().splitlines()
+    assert homepage == ["Home", *navigation]
+
+    # The first configured title is shared by both references and the page.
+    if resolved:
+        output = tmp_path / "site" / expected / "index.html"
+        assert output.read_text().splitlines() == ["Configured", *navigation]
+
+
 @pytest.mark.parametrize(
     ("navigation", "expected"),
     [
