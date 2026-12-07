@@ -316,9 +316,15 @@ impl Manager {
                     return Ok(None);
                 }
 
-                // Theoretically, obtaining the file identifier should not fail
-                // at this point, but operating systems can be unpredictable
-                let id = get_file_id(&path)?;
+                // Temporary output files may be renamed after enumeration.
+                // Missing entries are skipped; other I/O errors are reported.
+                let id = match get_file_id(&path) {
+                    Ok(id) => id,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
 
                 // Here, we know that we're looking at a new file, so we need
                 // to retrieve the file type and materialize its path
@@ -374,9 +380,14 @@ impl Manager {
             item.and_then(|entry| {
                 let path = entry.path();
 
-                // Better safe than sorry - although we know that the path has
-                // just been created, there might be cases where this fails
-                let id = get_file_id(path)?;
+                // Renamed entries may also be removed during enumeration.
+                let id = match get_file_id(path) {
+                    Ok(id) => id,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 if let Some(prev) = self.ids.get_mut(&id) {
                     let path = Arc::new(entry.into_path());
                     let from = Arc::clone(prev);
@@ -809,7 +820,17 @@ where
                     .iter()
                     .any(|root| item.path().starts_with(root)))
         })
-        .map(|item| item.map_err(Into::into))
+        // Entries may be removed between a notification and its directory scan.
+        .filter_map(|item| match item {
+            Err(error)
+                if error.io_error().is_some_and(|error| {
+                    error.kind() == io::ErrorKind::NotFound
+                }) =>
+            {
+                None
+            }
+            item => Some(item.map_err(Into::into)),
+        })
 }
 
 // ----------------------------------------------------------------------------
@@ -924,6 +945,35 @@ mod tests {
             Ok(Event::Remove { kind: Kind::File, path })
                 if path.as_ref() == &link.join("index.md")
         )));
+    }
+
+    #[test]
+    fn vanished_file_does_not_prevent_discovery() {
+        let directory = tempdir().unwrap();
+        let temporary = directory.path().join("temporary.html");
+        let page = directory.path().join("index.html");
+        fs::write(&temporary, "temporary").unwrap();
+        fs::write(&page, "Page").unwrap();
+        let mut manager = Manager::new();
+
+        // The temporary file is removed after its ID is read, before scanning.
+        let paths = std::iter::once(temporary.clone()).chain(
+            std::iter::once_with(|| {
+                fs::remove_file(&temporary).unwrap();
+                page.clone()
+            }),
+        );
+        let events = manager.handle(paths);
+
+        // The remaining page must still be discovered without an I/O failure.
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Ok(Event::Create { kind: Kind::File, path })]
+                    if path.as_ref() == &page
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]
