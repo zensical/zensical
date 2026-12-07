@@ -110,7 +110,10 @@ impl Builder {
         Ok(Handler {
             receiver,
             handler,
-            monitor: self.monitor.unwrap_or_default(),
+            monitor: match self.monitor {
+                Some(monitor) => monitor,
+                None => Monitor::recommended()?,
+            },
             manager: self.manager.unwrap_or_default(),
             queue: Vec::new(),
         })
