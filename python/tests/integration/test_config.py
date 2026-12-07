@@ -375,13 +375,14 @@ def test_navigation_title_precedes_metadata_and_heading(tmp_path: Path) -> None:
 def test_navigation_path_lookup_matches_mkdocs(
     tmp_path: Path, toml: bool, reference: str, expected: str, resolved: bool
 ) -> None:
-    # Named and shorthand entries are supplied for the same existing page or URL.
+    # Named and shorthand entries are supplied for the same page or URL.
     quoted = json.dumps(reference)
     if toml:
         config = _make_toml_project(
             tmp_path,
             toml_extra=(
-                f'nav = [{{ Home = "index.md" }}, {{ Configured = {quoted} }}, {quoted}]\n'
+                'nav = [{ Home = "index.md" }, '
+                f"{{ Configured = {quoted} }}, {quoted}]\n"
                 '[project.theme]\ncustom_dir = "overrides"\nfont = false\n'
             ),
         )
@@ -390,7 +391,8 @@ def test_navigation_path_lookup_matches_mkdocs(
             tmp_path,
             yml_extra=(
                 "  custom_dir: overrides\n  font: false\n"
-                f"nav:\n  - Home: index.md\n  - Configured: {quoted}\n  - {quoted}"
+                f"nav:\n  - Home: index.md\n  - Configured: {quoted}\n"
+                f"  - {quoted}"
             ),
         )
     (tmp_path / "docs" / "page.md").write_text("# Heading\n")
@@ -401,13 +403,14 @@ def test_navigation_path_lookup_matches_mkdocs(
     (custom / "main.html").write_text(
         "{{ page.title }}\n"
         "{% for item in [nav.items[1], nav.items[2]] %}"
-        '{{ item.url | safe }}|{{ "page" if item.meta is not none else "link" }}\n'
+        "{{ item.url | safe }}|"
+        '{{ "page" if item.meta is not none else "link" }}\n'
         "{% endfor %}"
     )
 
     _build(config)
 
-    # Resolved pages receive their output URL; unresolved links remain unchanged.
+    # Output URLs are used for resolved pages; other links are unchanged.
     kind = "page" if resolved else "link"
     navigation = [f"{expected}|{kind}"] * 2
     homepage = (tmp_path / "site" / "index.html").read_text().splitlines()

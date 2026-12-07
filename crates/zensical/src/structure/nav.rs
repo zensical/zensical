@@ -499,7 +499,7 @@ fn resolve_items(
             }
 
             item.url = Some(page.url.clone());
-            item.canonical_url = page.canonical_url.clone();
+            item.canonical_url.clone_from(&page.canonical_url);
             item.is_index = is_index(page.source().file_name());
             if item.title.is_none() {
                 item.title = Some(page.title.clone());
