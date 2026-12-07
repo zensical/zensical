@@ -7,21 +7,16 @@ from __future__ import annotations
 
 import io
 import json
-import re
-import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from xml.etree.ElementTree import Element
 
 import jupytext
-import markdown
 import mistune
-from defusedxml import ElementTree
-from markdown.extensions.toc import TocExtension
-from nbconvert.exporters import HTMLExporter, MarkdownExporter
+from bs4 import BeautifulSoup
+from markdown.extensions.toc import nest_toc_tokens, slugify, unique
+from nbconvert.exporters import HTMLExporter
 from nbconvert.filters.highlight import _pygments_highlight
 from nbconvert.filters.markdown_mistune import IPythonRenderer, MarkdownWithMath
-from nbconvert.filters.strings import _convert_header_id, html2text
 from nbconvert.nbconvertapp import NbConvertApp
 from pygments.formatters import HtmlFormatter
 
@@ -31,36 +26,31 @@ if TYPE_CHECKING:
 TEMPLATES = Path(__file__).parent / "notebook_templates" / "notebook"
 
 
-def _heading_id(html: str, label: str) -> str:
-    """Give nbconvert headings the same lowercase anchors as the TOC."""
-    try:
-        heading = ElementTree.fromstring(html)
-    except Exception:  # noqa: BLE001 - Keep malformed user HTML as rendered.
-        return html
-    name = unicodedata.normalize("NFKD", html2text(heading))
-    name = name.encode("ascii", "ignore").decode("ascii")
-    name = re.sub(r"[^\w\s-]", "", name).strip().lower()
-    target = _convert_header_id(re.sub(r"[-\s]+", "-", name))
-    heading.set("id", target)
-    anchor = Element("a", {"class": "anchor-link", "href": f"#{target}"})
-    try:
-        anchor.append(ElementTree.fromstring(label))
-    except Exception:  # noqa: BLE001 - Plain text is a valid anchor label.
-        anchor.text = label
-    heading.append(anchor)
-    return ElementTree.tostring(heading).decode("utf-8", "replace")
-
-
 class _NotebookMarkdown(IPythonRenderer):
-    def heading(self, text: str, level: int, **attrs: Any) -> str:
-        html = super(IPythonRenderer, self).heading(text, level, **attrs)
-        return _heading_id(html, self.anchor_link_text)
+    """Render notebook headings and collect matching TOC entries."""
 
+    def __init__(self, toc_depth: int) -> None:
+        super().__init__(escape=False)
+        self.toc_depth = toc_depth
+        self.ids: set[str] = set()
+        self.toc_tokens: list[dict[str, Any]] = []
 
-def _markdown_html(source: str) -> str:
-    return MarkdownWithMath(renderer=_NotebookMarkdown(escape=False)).render(
-        source
-    )
+    def heading(self, text: str, level: int, **_attrs: Any) -> str:
+        name = BeautifulSoup(text, "html.parser").get_text()
+        target = unique(slugify(name, "-"), self.ids)
+        if level <= self.toc_depth:
+            self.toc_tokens.append({
+                "level": level,
+                "id": target,
+                "name": name,
+                "html": text,
+                "children": [],
+            })
+        return (
+            f'<h{level} id="{target}">{text}'
+            f'<a class="anchor-link headerlink" href="#{target}">'
+            f"{self.anchor_link_text}</a></h{level}>\n"
+        )
 
 
 def _highlight(kernel_language: str, classes: str) -> Callable[..., str]:
@@ -73,7 +63,7 @@ def _highlight(kernel_language: str, classes: str) -> Callable[..., str]:
         cell += 1
         lang = language or kernel_language
         formatter = HtmlFormatter(
-            cssclass=f"highlight-ipynb hl-{lang} {classes}"
+            cssclass=f"highlight highlight-ipynb hl-{lang} {classes}"
         )
         highlighted = _pygments_highlight(source, formatter, lang, metadata)
         return (
@@ -93,10 +83,6 @@ def _app(options: dict[str, Any], execute: bool) -> NbConvertApp:
         filters.update(exclude_input_prompt=True, exclude_output_prompt=True)
     config: dict[str, Any] = {
         "TemplateExporter": filters,
-        "CSSHTMLHeaderPreprocessor": {
-            "enabled": True,
-            "highlight_class": ".highlight-ipynb",
-        },
         "ExecutePreprocessor": {
             "enabled": execute,
             "store_widget_state": True,
@@ -154,6 +140,12 @@ def render(
     """Return the HTML fragment, TOC tokens, and first H1 title."""
     source, language = _source(Path(path))
     app = _app(options, execute)
+    # One renderer is shared across cells so heading IDs remain unique.
+    renderer = _NotebookMarkdown(options["toc_depth"])
+    markdown_parser = MarkdownWithMath(renderer=renderer)
+    exporter_options = {}
+    if options["custom_mathjax_url"]:
+        exporter_options["mathjax_url"] = options["custom_mathjax_url"]
     html = HTMLExporter(
         config=app.config,
         template_name="lab",
@@ -163,18 +155,21 @@ def render(
             "highlight_code": _highlight(
                 language, options["highlight_extra_classes"]
             ),
-            "markdown2html": _markdown_html,
+            "markdown2html": markdown_parser.render,
             "clean_html": lambda value: (
                 value.decode() if isinstance(value, bytes) else str(value)
             ),
         },
         theme=options["theme"],
-        mathjax_url=options["custom_mathjax_url"],
+        **exporter_options,
     )
     content = _export(
         html,
         source,
-        {"zensical": {"include_requirejs": options["include_requirejs"]}},
+        {
+            "metadata": {"path": str(Path(path).absolute().parent)},
+            "zensical": {"include_requirejs": options["include_requirejs"]},
+        },
     )
     if options["highlight_extra_classes"]:
         content = content.replace(
@@ -182,29 +177,6 @@ def render(
             "jp-OutputArea-output " + options["highlight_extra_classes"],
         )
 
-    # The TOC describes saved Markdown cells, even when execution changes HTML.
-    toc = MarkdownExporter(
-        config=_app(options, False).config,
-        template_name="markdown",
-        template_file="toc.md.j2",
-        extra_template_paths=[str(TEMPLATES)],
-    )
-    body = _export(toc, source)
-    body = re.sub(r"```.*?```", "", body, flags=re.DOTALL)
-    body = re.sub(r"`[^`\n]*`", "", body)
-    body = re.sub(
-        r"`[^`]*`",
-        lambda match: (
-            match.group()
-            if re.search(r"^#{1,6} ", match.group(), re.MULTILINE)
-            else ""
-        ),
-        body,
-    )
-    parser = markdown.Markdown(
-        extensions=[TocExtension(toc_depth=options["toc_depth"])]
-    )
-    parser.convert(body)
-    tokens = parser.toc_tokens
+    tokens = nest_toc_tokens(renderer.toc_tokens)
     title = next((item["name"] for item in tokens if item["level"] == 1), None)
     return content, tokens, title

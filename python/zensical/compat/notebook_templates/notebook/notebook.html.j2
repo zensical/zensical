@@ -9,9 +9,6 @@
   {% if "widgets" in nb.metadata %}
     {{ jupyter_widgets(resources.jupyter_widgets_base_url, resources.html_manager_semver_range, resources.widget_renderer_url) }}
   {% endif %}
-  {% for css in resources.inlining.css %}
-    <style type="text/css">{{ css | replace(".highlight ", ".highlight-ipynb ") }}</style>
-  {% endfor %}
   {{ mathjax(resources.mathjax_url) }}
   {{ mermaid_js(resources.mermaid_js_url) }}
 {% endblock header %}
@@ -42,12 +39,6 @@
     </div>
   </div>
 {% endblock input %}
-
-{% block codecell %}
-  <div class="jp-Cell jp-CodeCell jp-Notebook-cell {{ 'jp-mod-noOutputs' if not cell.outputs }} {{ 'jp-mod-noInput' if not resources.global_content_filter.include_input }} {{ celltags(cell) }}">
-    {{ super() }}
-  </div>
-{% endblock codecell %}
 
 {% block body_footer %}
   </div>

@@ -123,8 +123,11 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "custom_mathjax_url",
         "toc_depth",
     )
-    digest = hashlib.sha256(Path(path).read_bytes())
-    digest.update(b"zensical-notebook-v1")
+    digest = hashlib.sha256(b"zensical-notebook-v2\0")
+    # Different source-local data may be read by identical notebooks.
+    digest.update(str(Path(path).absolute()).encode())
+    digest.update(b"\0")
+    digest.update(Path(path).read_bytes())
     digest.update(
         json.dumps(
             {"execute": execute, **{key: settings[key] for key in keys}},

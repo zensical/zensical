@@ -33,6 +33,7 @@ use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
+use zensical_serve::http::Uri;
 use zrx::id::matcher::Matcher;
 use zrx::id::Id;
 use zrx::stream::function::Collection;
@@ -258,13 +259,13 @@ struct RenderedPage {
 
 impl Value for RenderedPage {}
 
-/// A source page's ordinary route and its configured published route.
+/// A source page's URL spellings and its configured published route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RoutedLink {
-    /// Route produced by ordinary Markdown source link resolution.
-    source: String,
-    /// Decoded spelling used by unescaped Markdown source links.
-    decoded: String,
+    /// Encoded source URLs and routes produced by Markdown link resolution.
+    sources: Vec<String>,
+    /// Decoded spellings used by unescaped source links.
+    decoded: Vec<String>,
     /// Route where the page is actually published.
     published: String,
 }
@@ -392,6 +393,18 @@ impl Main {
         // once the complete navigation is available.
         let rendered_page = apply_navigation_titles(&provisional, &resolution);
         let rendered_page = apply_blog(&rendered_page, &blog_patches);
+        let notebooks = self
+            .config
+            .project
+            .plugins
+            .jupyter
+            .as_ref()
+            .is_some_and(|plugin| plugin.is_enabled());
+        let rendered_page = if blogs.is_empty() && !notebooks {
+            rendered_page
+        } else {
+            apply_routed_links(&self.config, &rendered_page, &markdown)
+        };
         let rendered_page = apply_tags(&plugins.tags, &rendered_page);
         let autorefs = if let Some(autorefs) = autorefs {
             autorefs
@@ -544,20 +557,41 @@ fn apply_routed_links(
     routed: &Stream<Id, PageDescriptor>,
 ) -> Stream<Id, RenderedPage> {
     let config = config.clone();
+    let notebooks = config
+        .project
+        .plugins
+        .jupyter
+        .as_ref()
+        .is_some_and(|plugin| plugin.is_enabled());
     let relocations = routed.filter_map(move |descriptor: &PageDescriptor| {
         if !matches!(&descriptor.origin, PageOrigin::Source(_)) {
             return Ok(None);
         }
-        let source = PageRoute::from_source(
+        let ordinary = PageRoute::from_source(
             &config,
             descriptor.document.source.clone(),
         )?
         .url;
         let published = descriptor.route.url.clone();
-        let decoded =
-            percent_decode_str(&source).decode_utf8_lossy().into_owned();
-        Ok::<_, PathError>((source != published).then_some(RoutedLink {
-            source,
+        let mut sources = Vec::new();
+        if ordinary != published {
+            sources.push(ordinary);
+        }
+        // Raw source URLs from notebooks are resolved only for admitted pages.
+        // Ignored notebooks and scripts are retained as downloadable assets.
+        if notebooks {
+            sources.push(
+                Uri::from(descriptor.document.source.as_str()).to_string(),
+            );
+        }
+        let decoded = sources
+            .iter()
+            .map(|source| {
+                percent_decode_str(source).decode_utf8_lossy().into_owned()
+            })
+            .collect();
+        Ok::<_, PathError>((!sources.is_empty()).then_some(RoutedLink {
+            sources,
             decoded,
             published,
         }))
@@ -566,7 +600,11 @@ fn apply_routed_links(
         let targets =
             html::local_targets(&rendered.page.content, &rendered.page.url);
         move |route: &RoutedLink| {
-            targets.contains(&route.source) || targets.contains(&route.decoded)
+            route
+                .sources
+                .iter()
+                .chain(&route.decoded)
+                .any(|source| targets.contains(source))
         }
     });
     (pages.clone(), selected).join().map(
@@ -574,12 +612,16 @@ fn apply_routed_links(
             let mut rendered = rendered.clone();
             let mut mappings = HashMap::new();
             for (_, route) in routes {
-                mappings
-                    .entry(route.decoded.clone())
-                    .or_insert_with(|| route.published.clone());
+                for source in &route.decoded {
+                    mappings
+                        .entry(source.clone())
+                        .or_insert_with(|| route.published.clone());
+                }
             }
             for (_, route) in routes {
-                mappings.insert(route.source.clone(), route.published.clone());
+                for source in &route.sources {
+                    mappings.insert(source.clone(), route.published.clone());
+                }
             }
             if let Some(content) = html::rewrite_urls(
                 &rendered.page.content,
@@ -990,6 +1032,7 @@ fn render_markdown(
     variables: BTreeMap<String, Dynamic>, plugins: plugin::Settings,
 ) -> anyhow::Result<RenderedMarkdown> {
     let mut properties = properties;
+    let notebook = document.notebook;
     // Explicit titles are available before rendering unless nav is replaced.
     let navigation_title = if config.project.plugins.awesome_nav.config.enabled
         || config.project.plugins.literate_nav.config.enabled
@@ -999,7 +1042,7 @@ fn render_markdown(
     } else {
         Navigation::configured_title(&config.project.nav, &document.source)
     };
-    let (mut markdown, title) = if document.notebook {
+    let (mut markdown, title) = if notebook {
         let plugin =
             config.project.plugins.jupyter.as_ref().expect("invariant");
         let (markdown, title) = jupyter::render(
@@ -1039,17 +1082,25 @@ fn render_markdown(
     if let Some(content) = git_authors::replace(&markdown.content, &variables) {
         markdown.replace_content(content);
     }
-    let source_route = PageRoute::from_source(config, document.source.clone())?;
-    let mut links = Links::new(
-        source_route.source.as_str(),
-        config.project.use_directory_urls,
-        &source_route.url,
-        &route.url,
-        config.project.validation.absolute_links_relative_to_docs,
-    );
-    // URLs are resolved before plugin visitors are run so extracted titles
-    // and Markdown exports are also given the rewritten targets.
-    if let Some(content) = html::scan(&markdown.content, &mut [&mut links]) {
+    let source_url = if notebook {
+        // nbconvert URLs are relative to the source file's directory.
+        Uri::from(document.source.as_str()).to_string()
+    } else {
+        PageRoute::from_source(config, document.source.clone())?.url
+    };
+    let content = if notebook {
+        html::rebase_urls(&markdown.content, &source_url, &route.url)
+    } else {
+        let mut links = Links::new(
+            document.source.as_str(),
+            config.project.use_directory_urls,
+            &source_url,
+            &route.url,
+            config.project.validation.absolute_links_relative_to_docs,
+        );
+        html::scan(&markdown.content, &mut [&mut links])
+    };
+    if let Some(content) = content {
         markdown.replace_content(content);
     }
     let html =

@@ -11,10 +11,14 @@ import sys
 import time
 from typing import TYPE_CHECKING
 from unittest.mock import patch
+from urllib.parse import quote, urljoin
 
 import pytest
+from bs4 import BeautifulSoup
 
 import zensical
+from zensical.compat import jupyter
+from zensical.config import _normalize_jupyter
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -94,8 +98,10 @@ def test_saved_notebook_is_page_with_toc_and_output(
     assert ">2<" in content
     assert not (site / "demo.ipynb").exists()
     assert not (site / "demo" / "demo.ipynb").exists()
-    stylesheet = next((site / "assets/stylesheets/modern").glob("main.*.css"))
-    assert ".jupyter-wrapper" in stylesheet.read_text(encoding="utf-8")
+    for variant in ("modern", "classic"):
+        styles = site / "assets/stylesheets" / variant
+        stylesheet = next(styles.glob("main.*.css"))
+        assert ".jupyter-wrapper" in stylesheet.read_text(encoding="utf-8")
 
 
 def test_source_and_data_files_are_published_beside_page(
@@ -125,7 +131,10 @@ def test_jupytext_markdown_and_python_become_pages(
     monkeypatch.chdir(tmp_path)
     docs = tmp_path / "docs"
     docs.mkdir()
-    (docs / "index.md").write_text("# Home\n", encoding="utf-8")
+    (docs / "index.md").write_text(
+        "# Home\n\n[Python](script.py)\n\n[Markdown](text.md)\n",
+        encoding="utf-8",
+    )
     (docs / "demo.ipynb").write_text(
         json.dumps(_notebook(saved_output=True)), encoding="utf-8"
     )
@@ -144,6 +153,12 @@ def test_jupytext_markdown_and_python_become_pages(
         assert "jupyter-wrapper" in (site / name / "index.html").read_text(
             "utf-8"
         )
+
+    # Links from ordinary Markdown are resolved to admitted notebook routes.
+    home_html = (site / "index.html").read_text("utf-8")
+    home = BeautifulSoup(home_html, "html.parser")
+    assert home.find("a", string="Python")["href"] == "script/"
+    assert home.find("a", string="Markdown")["href"] == "text/"
 
 
 def test_index_notebook_uses_homepage_route(
@@ -245,6 +260,227 @@ def test_custom_cache_hits_and_evicts_stale_entries(
     _build(tmp_path, options, clean=False)
     assert not first.exists()
     assert len(list(cache.glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("directory_urls", [True, False])
+@pytest.mark.parametrize(
+    "filename",
+    ["demo.ipynb", "index.ipynb", "README.ipynb", "café 100%.ipynb"],
+)
+def test_notebook_links_follow_admitted_page_routes(
+    tmp_path: Path, directory_urls: bool, filename: str
+) -> None:
+    # Links are exchanged between Markdown, notebooks, and downloadable files.
+    docs = tmp_path / "docs"
+    guide = docs / "guide"
+    guide.mkdir(parents=True)
+    (docs / "index.md").write_text(
+        f"# Home\n\n[Notebook](<guide/{filename}>)\n", encoding="utf-8"
+    )
+    (docs / "other.ipynb").write_text(
+        json.dumps(_notebook(saved_output=True)), encoding="utf-8"
+    )
+    (guide / "image.png").write_bytes(b"image")
+    (guide / "script.py").write_text("print('download')\n", encoding="utf-8")
+    (guide / "skip.ipynb").write_text(
+        "downloadable notebook", encoding="utf-8"
+    )
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = [
+        (
+            "# Links\n\n[Home](../index.md?view=full#home)\n\n"
+            "[Other](../other.ipynb#notebook-title)\n\n"
+            '<a href="../other.ipynb">Raw</a>\n\n'
+            "[Script](script.py)\n\n[Ignored](skip.ipynb)\n\n"
+            "![Image](image.png)\n\n[Local](#links)\n\n"
+            "[External](https://example.org/)\n\n[Root](/global.png)\n"
+        )
+    ]
+    (guide / filename).write_text(json.dumps(notebook), encoding="utf-8")
+    config = tmp_path / "mkdocs.yml"
+    config.write_text(
+        f"site_name: Links\nuse_directory_urls: {str(directory_urls).lower()}\n"
+        "plugins:\n  - mkdocs-jupyter:\n      cache: false\n"
+        '      include: ["*.ipynb"]\n      ignore: ["skip.ipynb"]\n',
+        encoding="utf-8",
+    )
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    stem = filename.removesuffix(".ipynb")
+    if stem == "README":
+        stem = "index"
+    if stem != "index" and directory_urls:
+        route = f"guide/{stem}/"
+        destination = f"guide/{stem}/index.html"
+    else:
+        destination = f"guide/{stem}.html"
+        route = "guide/" if directory_urls else destination
+    base = f"https://example.test/{quote(route)}"
+    page_html = (tmp_path / "site" / destination).read_text("utf-8")
+    page = BeautifulSoup(page_html, "html.parser")
+    content = page.select_one(".md-content")
+    links = {
+        link.get_text(): link["href"] for link in content.select("a[href]")
+    }
+    home = "" if directory_urls else "index.html"
+    other = "other/" if directory_urls else "other.html"
+    absolute_links = {
+        label: urljoin(base, href) for label, href in links.items()
+    }
+    expected_home = f"https://example.test/{home}?view=full#home"
+    expected_other = f"https://example.test/{other}#notebook-title"
+
+    # Page targets are routed, while assets and non-relative URLs are retained.
+    assert absolute_links["Home"] == expected_home
+    assert absolute_links["Other"] == expected_other
+    assert absolute_links["Raw"] == f"https://example.test/{other}"
+    assert absolute_links["Script"] == "https://example.test/guide/script.py"
+    assert absolute_links["Ignored"] == "https://example.test/guide/skip.ipynb"
+    image = content.select_one("img[alt=Image]")
+    assert urljoin(base, image["src"]) == "https://example.test/guide/image.png"
+    assert links["Local"] == "#links"
+    assert links["External"] == "https://example.org/"
+    assert links["Root"] == "/global.png"
+
+    home_html = (tmp_path / "site/index.html").read_text("utf-8")
+    home_page = BeautifulSoup(home_html, "html.parser")
+    incoming = home_page.find("a", string="Notebook")
+    assert urljoin("https://example.test/", incoming["href"]) == base
+    assert (tmp_path / "site/guide/script.py").is_file()
+    assert (tmp_path / "site/guide/skip.ipynb").is_file()
+
+
+@pytest.mark.parametrize("toc_depth", [2, 6])
+def test_notebook_toc_matches_rendered_headings(
+    tmp_path: Path, toc_depth: int
+) -> None:
+    # IDs for formatted and repeated headings are shared across cells.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"] = [
+        {
+            "cell_type": "markdown",
+            "id": "first",
+            "metadata": {},
+            "source": [
+                "# Using `foo`\n\n## Same\n\n### Deep\n\n",
+                "```python\n# Not a heading\n```\n",
+            ],
+        },
+        {
+            "cell_type": "markdown",
+            "id": "second",
+            "metadata": {},
+            "source": ["## Same\n\n## AT&amp;T\n\n## Café\n\nSetext\n------\n"],
+        },
+    ]
+    source = tmp_path / "demo.ipynb"
+    source.write_text(json.dumps(notebook), encoding="utf-8")
+    settings = _normalize_jupyter({"cache": False, "toc_depth": toc_depth})
+
+    rendered = jupyter.render(str(source), json.dumps(settings))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    headings = page.select("h1,h2,h3")
+    assert [heading["id"] for heading in headings] == [
+        "using-foo", "same", "deep", "same_1", "att", "cafe", "setext"
+    ]
+    assert rendered["title"] == "Using foo"
+
+    def sections(items: list[dict]) -> list[dict]:
+        result = []
+        for item in items:
+            result.append(item)
+            result.extend(sections(item["children"]))
+        return result
+
+    toc = sections(rendered["toc"])
+    visible_ids = [
+        heading["id"] for heading in headings
+        if int(heading.name[1]) <= toc_depth
+    ]
+    assert [section["id"] for section in toc] == visible_ids
+    assert toc[0]["title"] == "Using foo"
+    assert "<code>foo</code>" in toc[0]["content"]
+    for heading in headings:
+        anchor = heading.select_one("a.anchor-link")
+        assert anchor["href"] == f"#{heading['id']}"
+
+
+@pytest.mark.parametrize("custom_url", ["", "https://example.test/mathjax.js"])
+def test_notebook_loads_mathjax(tmp_path: Path, custom_url: str) -> None:
+    # An empty custom URL must retain nbconvert's default MathJax loader.
+    source = tmp_path / "demo.ipynb"
+    source.write_text(
+        json.dumps(_notebook(saved_output=True)), encoding="utf-8"
+    )
+    settings = _normalize_jupyter({
+        "cache": False,
+        "custom_mathjax_url": custom_url,
+    })
+
+    rendered = jupyter.render(str(source), json.dumps(settings))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    scripts = [script["src"] for script in page.select("script[src]")]
+    assert all(scripts)
+    if custom_url:
+        assert custom_url in scripts
+    else:
+        assert any("mathjax" in url.lower() for url in scripts)
+
+
+def test_identical_notebooks_execute_with_their_own_data(
+    tmp_path: Path,
+) -> None:
+    # Different data is read by identical sources in their own directories.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][1]["source"] = [
+        "from pathlib import Path\nprint(Path('data.txt').read_text())"
+    ]
+    settings = _normalize_jupyter({
+        "execute": True,
+        "allow_errors": False,
+        "cache_dir": str(tmp_path / "cache"),
+    })
+    outputs = []
+
+    for name, value in (("one", "FIRST"), ("two", "SECOND")):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "data.txt").write_text(value, encoding="utf-8")
+        source = directory / "demo.ipynb"
+        source.write_text(json.dumps(notebook), encoding="utf-8")
+
+        rendered = jupyter.render(str(source), json.dumps(settings))
+        page = BeautifulSoup(rendered["content"], "html.parser")
+        output = page.select_one(".jp-OutputArea-output")
+        outputs.append(output.get_text(strip=True))
+
+    assert outputs == ["FIRST", "SECOND"]
+
+
+@pytest.mark.parametrize("extension", ["py", "md"])
+def test_jupytext_execution_reads_data_beside_source(
+    tmp_path: Path, extension: str
+) -> None:
+    # The source directory is retained when an in-memory stream is used.
+    source = tmp_path / f"demo.{extension}"
+    code = "from pathlib import Path\nprint(Path('data.txt').read_text())"
+    if extension == "py":
+        source.write_text(f"# %%\n{code}\n", encoding="utf-8")
+    else:
+        source.write_text(f"```python\n{code}\n```\n", encoding="utf-8")
+    (tmp_path / "data.txt").write_text("SOURCE LOCAL", encoding="utf-8")
+    settings = _normalize_jupyter({
+        "cache": False, "execute": True, "allow_errors": False
+    })
+
+    rendered = jupyter.render(str(source), json.dumps(settings))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    output = page.select_one(".jp-OutputArea-output")
+    assert output.get_text(strip=True) == "SOURCE LOCAL"
 
 
 def test_serve_refreshes_notebook_and_evicts_cache(tmp_path: Path) -> None:
