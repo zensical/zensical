@@ -915,7 +915,9 @@ fn read_documents(
         }
         let data = input.source.read_to_string()?;
         let (body, page_meta) = if notebook {
-            (data, None)
+            let page_meta =
+                jupyter::front_matter(&source, &docs_root.join(&source))?;
+            (data, page_meta)
         } else {
             meta::front_matter(&source, &data)?
         };

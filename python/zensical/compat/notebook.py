@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,14 +20,40 @@ from nbconvert.exporters import HTMLExporter
 from nbconvert.filters.highlight import _pygments_highlight
 from nbconvert.filters.markdown_mistune import IPythonRenderer, MarkdownWithMath
 from nbconvert.nbconvertapp import NbConvertApp
-from pygments.formatters import HtmlFormatter
+from pygments.formatters.html import HtmlFormatter
+
+from zensical.compat.jupyter import split_front_matter
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from jinja2.runtime import Context
+    from markdown.extensions.toc import _FlatTocToken
+
+    class _HeadingToken(_FlatTocToken):
+        """Describe a flat heading with its rendered inline HTML."""
+
+        html: str
+
 
 TEMPLATES = Path(__file__).parent / "notebook_templates" / "notebook"
+
+
+class _NotebookExporter(HTMLExporter):
+    """Remove page frontmatter before notebook preprocessing and rendering."""
+
+    def from_notebook_node(
+        self, nb: Any, resources: dict | None = None, **kwargs: Any
+    ) -> tuple[str, dict]:
+        path = (resources or {}).get("zensical", {}).get("source", "notebook")
+        for index, cell in enumerate(nb.cells):
+            if cell.cell_type == "markdown":
+                body, front_matter = split_front_matter(cell.source, path)
+                if front_matter is not None:
+                    nb = deepcopy(nb)
+                    nb.cells[index].source = body
+                break
+        return super().from_notebook_node(nb, resources=resources, **kwargs)
 
 
 class _NotebookMarkdown(IPythonRenderer):
@@ -36,19 +63,19 @@ class _NotebookMarkdown(IPythonRenderer):
         super().__init__(escape=False)
         self.toc_depth = toc_depth
         self.ids: set[str] = set()
-        self.toc_tokens: list[dict[str, Any]] = []
+        self.toc_tokens: list[_FlatTocToken] = []
 
     def heading(self, text: str, level: int, **_attrs: Any) -> str:
         name = BeautifulSoup(text, "html.parser").get_text()
         target = unique(slugify(name, "-"), self.ids)
         if level <= self.toc_depth:
-            self.toc_tokens.append({
+            token: _HeadingToken = {
                 "level": level,
                 "id": target,
                 "name": name,
                 "html": text,
-                "children": [],
-            })
+            }
+            self.toc_tokens.append(token)
         return (
             f'<h{level} id="{target}">{text}'
             f'<a class="anchor-link headerlink" href="#{target}">'
@@ -100,13 +127,12 @@ def _app(options: dict[str, Any], execute: bool) -> NbConvertApp:
             "remove_single_output_tags",
             "remove_input_tags",
         )
-        config["TagRemovePreprocessor"] = {"enabled": True}
+        tag_config: dict[str, Any] = {"enabled": True}
         for name in names:
             if name in options["remove_tag_config"]:
                 # The upstream plugin applies the first configured tag only.
-                config["TagRemovePreprocessor"][name] = {
-                    options["remove_tag_config"][name][0]
-                }
+                tag_config[name] = {options["remove_tag_config"][name][0]}
+        config["TagRemovePreprocessor"] = tag_config
     app.config.update(config)
     return app
 
@@ -156,7 +182,7 @@ def render(
     exporter_options = {}
     if options["custom_mathjax_url"]:
         exporter_options["mathjax_url"] = options["custom_mathjax_url"]
-    html = HTMLExporter(
+    html = _NotebookExporter(
         config=app.config,
         template_name="lab",
         template_file="notebook.html.j2",
@@ -178,7 +204,10 @@ def render(
         source,
         {
             "metadata": {"path": str(Path(path).absolute().parent)},
-            "zensical": {"include_requirejs": options["include_requirejs"]},
+            "zensical": {
+                "include_requirejs": options["include_requirejs"],
+                "source": path,
+            },
         },
     )
     if options["highlight_extra_classes"]:

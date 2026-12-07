@@ -3,16 +3,19 @@
 
 //! Notebook page selection and upstream nbconvert rendering.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use pyo3::types::PyAnyMethods;
 use pyo3::{FromPyObject, Python};
 use std::path::Path;
 
 use crate::config::plugins::JupyterPlugin;
+use crate::path::SourcePath;
 use crate::structure::dynamic::Dynamic;
 use crate::structure::markdown::Markdown;
 use crate::structure::toc::Section;
 use std::collections::BTreeMap;
+
+use super::meta;
 
 /// HTML, TOC, and optional heading returned by the notebook converter.
 #[derive(FromPyObject)]
@@ -48,10 +51,35 @@ pub fn render(
             .call_method1("render", (path.as_ref(), options))?
             .extract::<Notebook>()
     })?;
+    let title = meta
+        .get("title")
+        .filter(|value| !matches!(value, Dynamic::Null))
+        .map(ToString::to_string)
+        .or(notebook.title);
     Ok((
         Markdown::from_html(notebook.content, notebook.toc, meta),
-        notebook.title,
+        title,
     ))
+}
+
+/// Extracts page frontmatter for the shared native metadata parser.
+pub fn front_matter(
+    source: &SourcePath, path: &Path,
+) -> Result<Option<meta::Document>> {
+    let path = path.to_string_lossy();
+    let markdown = Python::attach(|py| {
+        py.import("zensical.compat.jupyter")?
+            .call_method1("front_matter", (path.as_ref(),))?
+            .extract::<Option<String>>()
+    })?;
+    // Ranges are measured within the extracted Markdown cell.
+    match markdown {
+        Some(markdown) => {
+            meta::front_matter(source, &markdown).map(|(_, document)| document)
+        }
+        None => Ok(None),
+    }
+    .with_context(|| format!("error reading notebook page metadata '{source}'"))
 }
 
 /// Evict stale notebook cache entries after a complete build.

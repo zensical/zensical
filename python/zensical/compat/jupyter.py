@@ -11,7 +11,40 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import jupytext
+
 logger = logging.getLogger(__name__)
+
+
+def split_front_matter(source: str, path: str) -> tuple[str, str | None]:
+    """Split a closed YAML frontmatter block from a Markdown cell.
+
+    Return the remaining cell text and the fenced YAML source for the native
+    metadata parser. Raise ValueError when the closing fence is missing.
+    """
+    normalized = source.removeprefix("\ufeff")
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.splitlines(keepends=True)
+    if not lines or lines[0].rstrip(" \t\n") != "---":
+        return source, None
+    for index, line in enumerate(lines[1:], 1):
+        if line.rstrip(" \t\n") in ("---", "..."):
+            body = "".join(lines[index + 1 :]).lstrip("\n")
+            front_matter = "".join(lines[: index + 1])
+            return body, front_matter
+    raise ValueError(
+        f"Invalid notebook page metadata in '{path}': "
+        "expected a closed YAML frontmatter block containing a mapping."
+    )
+
+
+def front_matter(path: str) -> str | None:
+    """Return notebook page frontmatter for the native metadata pipeline."""
+    notebook = jupytext.read(path)
+    for cell in notebook.cells:
+        if cell.cell_type == "markdown":
+            return split_front_matter(cell.source, path)[1]
+    return None
 
 
 def matches(path: str, options: str) -> bool:
@@ -26,8 +59,6 @@ def matches(path: str, options: str) -> bool:
         return False
     if source.suffix == ".md":
         try:
-            import jupytext  # noqa: PLC0415
-
             notebook = jupytext.read(path)
             metadata = notebook.get("metadata", {})
             if metadata.get("kernelspec", {}).get("language") != "python":
@@ -123,7 +154,7 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "custom_mathjax_url",
         "toc_depth",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v2\0")
+    digest = hashlib.sha256(b"zensical-notebook-v3\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")

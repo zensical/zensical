@@ -77,7 +77,10 @@ impl DocumentHeader {
         source: SourcePath, body: String, meta: BTreeMap<String, Dynamic>,
     ) -> Self {
         let mut document = Self::new(source, body, meta);
-        document.title = to_title(document.source.file_stem());
+        document.title = match document.meta.get("title") {
+            Some(value) if !matches!(value, Dynamic::Null) => value.to_string(),
+            _ => to_title(document.source.file_stem()),
+        };
         document.notebook = true;
         document
     }

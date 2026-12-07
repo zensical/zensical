@@ -2371,7 +2371,7 @@ def _normalize_privacy(value: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
     """Normalize the mkdocs-jupyter options without importing the plugin."""
-    defaults = {
+    defaults: dict[str, Any] = {
         "enabled": True,
         "include": ["*.py", "*.ipynb", "*.md"],
         "ignore": [],

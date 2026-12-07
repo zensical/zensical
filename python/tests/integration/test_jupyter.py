@@ -24,6 +24,8 @@ from zensical.config import _normalize_jupyter
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from bs4 import Tag
+
 pytest.importorskip("nbconvert")
 pytest.importorskip("jupytext")
 
@@ -78,6 +80,309 @@ def _build(root: Path, plugin: str, *, clean: bool = True) -> Path:
     return root / "site"
 
 
+def _string_attribute(tag: Tag | None, name: str) -> str:
+    """Read a required string attribute from an HTML element."""
+    assert tag is not None
+    value = tag[name]
+    assert isinstance(value, str)
+    return value
+
+
+def _write_notebook(source: Path, notebook: dict) -> None:
+    """Write a notebook in its source format, including Jupytext metadata."""
+    if source.suffix == ".ipynb":
+        source.write_text(json.dumps(notebook), encoding="utf-8")
+    else:
+        formats = pytest.importorskip("jupytext")
+        node = formats.reads(json.dumps(notebook), fmt="ipynb")
+        fmt = "py:percent" if source.suffix == ".py" else "md"
+        formats.write(node, source, fmt=fmt)
+
+
+def _metadata_project(
+    root: Path,
+    filename: str,
+    *,
+    settings: str = "",
+    nav_title: str | None = None,
+    inherit_metadata: bool = False,
+) -> Path:
+    """Create a project exposing page facts for metadata assertions."""
+    overrides = root / "overrides"
+    overrides.mkdir(exist_ok=True)
+    (overrides / "main.html").write_text(
+        '{{ {"title": page.title, "meta": page.meta, '
+        '"content": page.content} | tojson }}',
+        encoding="utf-8",
+    )
+    nav = f"nav:\n  - {nav_title}: {filename}\n" if nav_title else ""
+    inherited = "  - meta\n" if inherit_metadata else ""
+    config = root / "mkdocs.yml"
+    config.write_text(
+        f"site_name: Metadata\n{nav}"
+        "theme:\n  name: material\n  custom_dir: overrides\n"
+        f"plugins:\n{inherited}  - mkdocs-jupyter:\n"
+        f"      cache_dir: {root / 'cache'}\n{settings}",
+        encoding="utf-8",
+    )
+    return config
+
+
+@pytest.mark.parametrize("extension", ["ipynb", "py", "md"])
+@pytest.mark.parametrize("metadata_only", [False, True])
+def test_notebook_frontmatter_is_available_as_page_metadata(
+    tmp_path: Path, extension: str, metadata_only: bool
+) -> None:
+    # Metadata is supplied by the first Markdown cell after a code cell.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    notebook = _notebook(saved_output=False)
+    heading = notebook["cells"][0]
+    frontmatter = (
+        "---\ntitle: Metadata title\ndescription: Notebook description\n"
+        "hide: [toc]\nsearch:\n  exclude: true\n"
+        "custom:\n  enabled: true\n  count: 2\n  items: [one, two]\n---"
+    )
+    heading["source"] = [frontmatter]
+    notebook["cells"].reverse()
+    if metadata_only:
+        notebook["cells"].append(
+            {
+                "cell_type": "markdown",
+                "id": "body",
+                "metadata": {},
+                "source": ["# Content heading\n\nNotebook body\n"],
+            }
+        )
+    else:
+        heading["source"].append("\n\n# Content heading\n\nNotebook body\n")
+    source = docs / f"demo.{extension}"
+    _write_notebook(source, notebook)
+    config = _metadata_project(
+        tmp_path, source.name, settings="      include_source: true\n"
+    )
+
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    output = tmp_path / "site/demo/index.html"
+    page = json.loads(output.read_text("utf-8"))
+    assert page["title"] == "Metadata title"
+    assert page["meta"] == {
+        "title": "Metadata title",
+        "description": "Notebook description",
+        "hide": ["toc"],
+        "search": {"exclude": True},
+        "custom": {"enabled": True, "count": 2, "items": ["one", "two"]},
+    }
+    content = BeautifulSoup(page["content"], "html.parser")
+    headings = content.select("h1")
+    assert [heading.get_text(strip=True) for heading in headings] == [
+        "Content heading¶"
+    ]
+    assert "Notebook body" in content.get_text()
+    assert "Metadata title" not in content.get_text()
+    assert "exclude:" not in content.get_text()
+    download = tmp_path / "site/demo" / source.name
+    assert download.read_bytes() == source.read_bytes()
+
+    # Search exclusion must be applied before search facts are collected.
+    search = json.loads((tmp_path / "site/search.json").read_text("utf-8"))
+    assert search["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "nav_title", "ignore_h1", "expected"),
+    [
+        ("title: Metadata title", None, False, "Metadata title"),
+        ("title: Metadata title", "Navigation", False, "Navigation"),
+        ("title: Metadata title", None, True, "Metadata title"),
+        ("description: Description", None, False, "Notebook title"),
+        ("description: Description", None, True, "Demo"),
+        ("title: null", None, False, "Notebook title"),
+        ("", None, False, "Notebook title"),
+        ("", None, True, "Demo"),
+    ],
+)
+def test_notebook_metadata_title_precedence(
+    tmp_path: Path,
+    frontmatter: str,
+    nav_title: str | None,
+    ignore_h1: bool,
+    expected: str,
+) -> None:
+    # Navigation and metadata titles take precedence over the optional H1.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"].insert(0, f"---\n{frontmatter}\n---\n")
+    _write_notebook(docs / "demo.ipynb", notebook)
+    config = _metadata_project(
+        tmp_path,
+        "demo.ipynb",
+        nav_title=nav_title,
+        settings=f"      ignore_h1_titles: {str(ignore_h1).lower()}\n",
+    )
+
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    page = json.loads((tmp_path / "site/demo/index.html").read_text("utf-8"))
+    assert page["title"] == expected
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        "---\ntitle: Never closed\n",
+        "---\n- a list\n---\n",
+        "---\ntitle: [broken\n---\n",
+    ],
+)
+def test_invalid_notebook_metadata_is_reported(
+    tmp_path: Path, frontmatter: str
+) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = [frontmatter]
+    _write_notebook(docs / "demo.ipynb", notebook)
+    config = _metadata_project(tmp_path, "demo.ipynb")
+
+    with pytest.raises(RuntimeError) as caught:
+        zensical.build(str(config), {"clean": True, "strict": False})
+
+    assert "demo.ipynb" in str(caught.value)
+    assert "metadata" in str(caught.value).lower()
+
+
+def test_notebook_metadata_merges_with_inherited_metadata(
+    tmp_path: Path,
+) -> None:
+    # Page metadata is merged after inherited maps and lists.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / ".meta.yml").write_text(
+        "title: Inherited\nitems: [inherited]\ncustom:\n  inherited: true\n",
+        encoding="utf-8",
+    )
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"].insert(
+        0, "---\ntitle: Local\nitems: [local]\ncustom:\n  local: true\n---\n"
+    )
+    source = docs / "demo.ipynb"
+    _write_notebook(source, notebook)
+    config = _metadata_project(tmp_path, source.name, inherit_metadata=True)
+
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    page = json.loads((tmp_path / "site/demo/index.html").read_text("utf-8"))
+    assert page["title"] == "Local"
+    assert page["meta"] == {
+        "title": "Local",
+        "items": ["inherited", "local"],
+        "custom": {"inherited": True, "local": True},
+    }
+
+
+@pytest.mark.parametrize(
+    "first_cell",
+    ["Introduction\n", "```yaml\n---\ntitle: YAML example\n---\n```\n"],
+)
+def test_notebook_metadata_is_limited_to_first_markdown_cell(
+    tmp_path: Path, first_cell: str
+) -> None:
+    # YAML examples and frontmatter in later cells are retained as content.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = [first_cell]
+    notebook["cells"].append(
+        {
+            "cell_type": "markdown",
+            "id": "later",
+            "metadata": {},
+            "source": ["---\ntitle: Later cell\n---\n\n# Later heading\n"],
+        }
+    )
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, notebook)
+    options = json.dumps(_normalize_jupyter({"cache": False}))
+
+    assert jupyter.front_matter(str(source)) is None
+    rendered = jupyter.render(str(source), options)
+
+    content = BeautifulSoup(rendered["content"], "html.parser").get_text()
+    assert "Later cell" in content
+    if "YAML example" in first_cell:
+        assert "YAML example" in content
+
+
+def test_notebook_metadata_survives_cell_removal(tmp_path: Path) -> None:
+    # Page metadata is read before a tagged Markdown cell is removed.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = [
+        "---\ntitle: Metadata title\n---\n# Hidden heading\n"
+    ]
+    notebook["cells"][0]["metadata"]["tags"] = ["hide-cell"]
+    notebook["cells"].append(
+        {
+            "cell_type": "markdown",
+            "id": "visible",
+            "metadata": {},
+            "source": ["# Visible heading\n"],
+        }
+    )
+    _write_notebook(docs / "demo.ipynb", notebook)
+    config = _metadata_project(
+        tmp_path,
+        "demo.ipynb",
+        settings=(
+            "      remove_tag_config:\n        remove_cell_tags: [hide-cell]\n"
+        ),
+    )
+
+    zensical.build(str(config), {"clean": True, "strict": False})
+
+    page = json.loads((tmp_path / "site/demo/index.html").read_text("utf-8"))
+    assert page["title"] == "Metadata title"
+    assert "Visible heading" in page["content"]
+    assert "Hidden heading" not in page["content"]
+    assert "Metadata title" not in page["content"]
+
+
+def test_cached_notebook_page_metadata_is_refreshed(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    inherited = docs / ".meta.yml"
+    inherited.write_text("description: First description\n", encoding="utf-8")
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"].insert(0, "---\ntitle: First title\n---\n")
+    source = docs / "demo.ipynb"
+    _write_notebook(source, notebook)
+    config = _metadata_project(tmp_path, source.name, inherit_metadata=True)
+    output = tmp_path / "site/demo/index.html"
+    options = {"clean": False, "strict": False}
+    zensical.build(str(config), options)
+
+    # Inherited metadata is resolved even when notebook HTML is cached.
+    inherited.write_text("description: Second description\n", encoding="utf-8")
+    with patch("zensical.compat.notebook.render") as converter:
+        zensical.build(str(config), options)
+        converter.assert_not_called()
+
+    page = json.loads(output.read_text("utf-8"))
+    assert page["meta"]["description"] == "Second description"
+    assert page["title"] == "First title"
+
+    # Editing local metadata invalidates the notebook conversion cache.
+    notebook["cells"][0]["source"][0] = "---\ntitle: Second title\n---\n"
+    _write_notebook(source, notebook)
+    zensical.build(str(config), options)
+
+    page = json.loads(output.read_text("utf-8"))
+    assert page["title"] == "Second title"
+    assert "Second title" not in page["content"]
+
+
 def test_saved_notebook_is_page_with_toc_and_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,16 +431,18 @@ def test_notebook_images_use_cell_attachments(
     notebook = _notebook(saved_output=False)
     notebook["cells"] = []
     for index, (mime_type, data) in enumerate(attachments):
-        notebook["cells"].append({
-            "cell_type": "markdown",
-            "id": f"image-{index}",
-            "metadata": {},
-            "source": [
-                "# Pictures\n\n",
-                f'![Image {index}](attachment:picture "Caption")\n',
-            ],
-            "attachments": {"picture": {mime_type: data}},
-        })
+        notebook["cells"].append(
+            {
+                "cell_type": "markdown",
+                "id": f"image-{index}",
+                "metadata": {},
+                "source": [
+                    "# Pictures\n\n",
+                    f'![Image {index}](attachment:picture "Caption")\n',
+                ],
+                "attachments": {"picture": {mime_type: data}},
+            }
+        )
 
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -156,12 +463,16 @@ def test_notebook_images_use_cell_attachments(
         f"data:{mime_type};base64,{data}" for mime_type, data in attachments
     ]
     assert [image["alt"] for image in images] == [
-        "Image 0", "Image 1", "Image 2"
+        "Image 0",
+        "Image 1",
+        "Image 2",
     ]
     assert [image["title"] for image in images] == ["Caption"] * 3
     headings = page.select(".jupyter-wrapper h1")
     assert [heading["id"] for heading in headings] == [
-        "pictures", "pictures_1", "pictures_2"
+        "pictures",
+        "pictures_1",
+        "pictures_2",
     ]
 
     if cache:
@@ -203,15 +514,18 @@ def test_notebook_attachments_are_not_shared_between_cells(
     options = json.dumps(_normalize_jupyter({"cache": False}))
     rendered = jupyter.render(str(source), options)
     page = BeautifulSoup(rendered["content"], "html.parser")
-    assert page.select_one("img")["src"] == f"data:image/gif;base64,{gif}"
+    image = page.select_one("img")
+    assert _string_attribute(image, "src") == f"data:image/gif;base64,{gif}"
 
     # That attachment must not be resolved in a cell with no attachments.
-    notebook["cells"].append({
-        "cell_type": "markdown",
-        "id": "without-attachment",
-        "metadata": {},
-        "source": ["![Missing](attachment:picture)\n"],
-    })
+    notebook["cells"].append(
+        {
+            "cell_type": "markdown",
+            "id": "without-attachment",
+            "metadata": {},
+            "source": ["![Missing](attachment:picture)\n"],
+        }
+    )
     source.write_text(json.dumps(notebook), encoding="utf-8")
 
     with pytest.raises(
@@ -273,8 +587,12 @@ def test_jupytext_markdown_and_python_become_pages(
     # Links from ordinary Markdown are resolved to admitted notebook routes.
     home_html = (site / "index.html").read_text("utf-8")
     home = BeautifulSoup(home_html, "html.parser")
-    assert home.find("a", string="Python")["href"] == "script/"
-    assert home.find("a", string="Markdown")["href"] == "text/"
+    links = {
+        link.get_text(): _string_attribute(link, "href")
+        for link in home.select(".md-content a[href]")
+    }
+    assert links["Python"] == "script/"
+    assert links["Markdown"] == "text/"
 
 
 def test_index_notebook_uses_homepage_route(
@@ -398,9 +716,7 @@ def test_notebook_links_follow_admitted_page_routes(
     )
     (guide / "image.png").write_bytes(b"image")
     (guide / "script.py").write_text("print('download')\n", encoding="utf-8")
-    (guide / "skip.ipynb").write_text(
-        "downloadable notebook", encoding="utf-8"
-    )
+    (guide / "skip.ipynb").write_text("downloadable notebook", encoding="utf-8")
     notebook = _notebook(saved_output=False)
     notebook["cells"][0]["source"] = [
         (
@@ -436,8 +752,10 @@ def test_notebook_links_follow_admitted_page_routes(
     page_html = (tmp_path / "site" / destination).read_text("utf-8")
     page = BeautifulSoup(page_html, "html.parser")
     content = page.select_one(".md-content")
+    assert content is not None
     links = {
-        link.get_text(): link["href"] for link in content.select("a[href]")
+        link.get_text(): _string_attribute(link, "href")
+        for link in content.select("a[href]")
     }
     home = "" if directory_urls else "index.html"
     other = "other/" if directory_urls else "other.html"
@@ -454,15 +772,19 @@ def test_notebook_links_follow_admitted_page_routes(
     assert absolute_links["Script"] == "https://example.test/guide/script.py"
     assert absolute_links["Ignored"] == "https://example.test/guide/skip.ipynb"
     image = content.select_one("img[alt=Image]")
-    assert urljoin(base, image["src"]) == "https://example.test/guide/image.png"
+    image_url = _string_attribute(image, "src")
+    assert urljoin(base, image_url) == "https://example.test/guide/image.png"
     assert links["Local"] == "#links"
     assert links["External"] == "https://example.org/"
     assert links["Root"] == "/global.png"
 
     home_html = (tmp_path / "site/index.html").read_text("utf-8")
     home_page = BeautifulSoup(home_html, "html.parser")
-    incoming = home_page.find("a", string="Notebook")
-    assert urljoin("https://example.test/", incoming["href"]) == base
+    incoming = {
+        link.get_text(): _string_attribute(link, "href")
+        for link in home_page.select(".md-content a[href]")
+    }
+    assert urljoin("https://example.test/", incoming["Notebook"]) == base
     assert (tmp_path / "site/guide/script.py").is_file()
     assert (tmp_path / "site/guide/skip.ipynb").is_file()
 
@@ -499,7 +821,13 @@ def test_notebook_toc_matches_rendered_headings(
     page = BeautifulSoup(rendered["content"], "html.parser")
     headings = page.select("h1,h2,h3")
     assert [heading["id"] for heading in headings] == [
-        "using-foo", "same", "deep", "same_1", "att", "cafe", "setext"
+        "using-foo",
+        "same",
+        "deep",
+        "same_1",
+        "att",
+        "cafe",
+        "setext",
     ]
     assert rendered["title"] == "Using foo"
 
@@ -512,7 +840,8 @@ def test_notebook_toc_matches_rendered_headings(
 
     toc = sections(rendered["toc"])
     visible_ids = [
-        heading["id"] for heading in headings
+        heading["id"]
+        for heading in headings
         if int(heading.name[1]) <= toc_depth
     ]
     assert [section["id"] for section in toc] == visible_ids
@@ -520,7 +849,7 @@ def test_notebook_toc_matches_rendered_headings(
     assert "<code>foo</code>" in toc[0]["content"]
     for heading in headings:
         anchor = heading.select_one("a.anchor-link")
-        assert anchor["href"] == f"#{heading['id']}"
+        assert _string_attribute(anchor, "href") == f"#{heading['id']}"
 
 
 @pytest.mark.parametrize("custom_url", ["", "https://example.test/mathjax.js"])
@@ -530,15 +859,20 @@ def test_notebook_loads_mathjax(tmp_path: Path, custom_url: str) -> None:
     source.write_text(
         json.dumps(_notebook(saved_output=True)), encoding="utf-8"
     )
-    settings = _normalize_jupyter({
-        "cache": False,
-        "custom_mathjax_url": custom_url,
-    })
+    settings = _normalize_jupyter(
+        {
+            "cache": False,
+            "custom_mathjax_url": custom_url,
+        }
+    )
 
     rendered = jupyter.render(str(source), json.dumps(settings))
 
     page = BeautifulSoup(rendered["content"], "html.parser")
-    scripts = [script["src"] for script in page.select("script[src]")]
+    scripts = [
+        _string_attribute(script, "src")
+        for script in page.select("script[src]")
+    ]
     assert all(scripts)
     if custom_url:
         assert custom_url in scripts
@@ -554,11 +888,13 @@ def test_identical_notebooks_execute_with_their_own_data(
     notebook["cells"][1]["source"] = [
         "from pathlib import Path\nprint(Path('data.txt').read_text())"
     ]
-    settings = _normalize_jupyter({
-        "execute": True,
-        "allow_errors": False,
-        "cache_dir": str(tmp_path / "cache"),
-    })
+    settings = _normalize_jupyter(
+        {
+            "execute": True,
+            "allow_errors": False,
+            "cache_dir": str(tmp_path / "cache"),
+        }
+    )
     outputs = []
 
     for name, value in (("one", "FIRST"), ("two", "SECOND")):
@@ -571,6 +907,7 @@ def test_identical_notebooks_execute_with_their_own_data(
         rendered = jupyter.render(str(source), json.dumps(settings))
         page = BeautifulSoup(rendered["content"], "html.parser")
         output = page.select_one(".jp-OutputArea-output")
+        assert output is not None
         outputs.append(output.get_text(strip=True))
 
     assert outputs == ["FIRST", "SECOND"]
@@ -588,14 +925,15 @@ def test_jupytext_execution_reads_data_beside_source(
     else:
         source.write_text(f"```python\n{code}\n```\n", encoding="utf-8")
     (tmp_path / "data.txt").write_text("SOURCE LOCAL", encoding="utf-8")
-    settings = _normalize_jupyter({
-        "cache": False, "execute": True, "allow_errors": False
-    })
+    settings = _normalize_jupyter(
+        {"cache": False, "execute": True, "allow_errors": False}
+    )
 
     rendered = jupyter.render(str(source), json.dumps(settings))
 
     page = BeautifulSoup(rendered["content"], "html.parser")
     output = page.select_one(".jp-OutputArea-output")
+    assert output is not None
     assert output.get_text(strip=True) == "SOURCE LOCAL"
 
 
@@ -605,11 +943,15 @@ def test_serve_refreshes_notebook_and_evicts_cache(tmp_path: Path) -> None:
     notebook = _notebook(saved_output=True)
     source = docs / "demo.ipynb"
     source.write_text(json.dumps(notebook), encoding="utf-8")
+    inherited = docs / ".meta.yml"
+    inherited.write_text(
+        "description: Initial inherited description\n", encoding="utf-8"
+    )
     config = tmp_path / "mkdocs.yml"
     config.write_text(
         "site_name: Notebooks\n"
         "dev_addr: 127.0.0.1:0\n"
-        "plugins:\n  - mkdocs-jupyter:\n"
+        "plugins:\n  - meta\n  - mkdocs-jupyter:\n"
         "      cache_dir: .cache/notebooks\n",
         encoding="utf-8",
     )
@@ -646,6 +988,16 @@ def test_serve_refreshes_notebook_and_evicts_cache(tmp_path: Path) -> None:
         notebook["cells"][0]["source"] = ["# Updated notebook title\n"]
         source.write_text(json.dumps(notebook), encoding="utf-8")
         wait_for("Updated notebook title", first)
+
+        # Metadata edits must also invalidate notebook page descriptors.
+        inherited.write_text(
+            "description: Updated inherited description\n", encoding="utf-8"
+        )
+        wait_for("Updated inherited description")
+        frontmatter = "---\ndescription: Local notebook description\n---\n"
+        notebook["cells"][0]["source"].insert(0, frontmatter)
+        source.write_text(json.dumps(notebook), encoding="utf-8")
+        wait_for("Local notebook description")
         source.unlink()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
