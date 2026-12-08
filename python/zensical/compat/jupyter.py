@@ -89,22 +89,47 @@ def render(
             settings["cache_dir"], _cache_key(path, settings, execute)
         )
         if cache_path.exists():
-            logger.info("Cache hit: %s", path)
             converted = json.loads(cache_path.read_text(encoding="utf-8"))
+            dependencies = {
+                **converted.get("image_dependencies", {}),
+                **converted.get("markdown_image_dependencies", {}),
+            }
+            unchanged = all(
+                _image_digest(Path(name)) == digest
+                for name, digest in dependencies.items()
+            )
+            if unchanged:
+                logger.info("Cache hit: %s", path)
+            else:
+                converted = None
+    write_cache = converted is None
     if converted is None:
-        content, tokens, title = notebook.render(path, settings, execute)
-        converted = {"content": content, "toc_tokens": tokens, "title": title}
-        if cache_path is not None:
-            logger.info("Cache miss, writing: %s", path)
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(converted), encoding="utf-8")
+        content, tokens, title, dependencies = notebook.render(
+            path, settings, execute
+        )
+        converted = {
+            "content": content,
+            "toc_tokens": tokens,
+            "title": title,
+            "image_dependencies": dependencies,
+        }
     if settings["markdown_cell_processor"] == "mkdocs":
         if source is None or url is None:
             raise ValueError("Site Markdown requires source path and page URL")
         # Site extensions are run on nbconvert cache hits too.
         rendered = notebook.render_markdown(
-            converted["content"], source, url, metadata, settings["toc_depth"]
+            converted["content"],
+            source,
+            url,
+            metadata,
+            settings["toc_depth"],
+            path=path,
+            exporter_options=settings["html_exporter_options"],
         )
+        dependencies = rendered.pop("image_dependencies")
+        previous_images = converted.get("markdown_image_dependencies", {})
+        write_cache |= dependencies != previous_images
+        converted["markdown_image_dependencies"] = dependencies
     else:
         rendered = {
             "content": converted["content"],
@@ -114,6 +139,10 @@ def render(
         }
     if settings["ignore_h1_titles"]:
         rendered["title"] = None
+    if cache_path is not None and write_cache:
+        logger.info("Writing notebook cache: %s", path)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(converted), encoding="utf-8")
     return rendered
 
 
@@ -150,6 +179,14 @@ def _execute(path: str, settings: dict[str, Any]) -> bool:
     )
 
 
+def _image_digest(path: Path) -> str | None:
+    """Fingerprint an image, including a missing or unreadable image."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
     """Hash the source, rendering options, and template version."""
     keys = (
@@ -168,8 +205,9 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "custom_mathjax_url",
         "toc_depth",
         "markdown_cell_processor",
+        "html_exporter_options",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v6\0")
+    digest = hashlib.sha256(b"zensical-notebook-v7\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")

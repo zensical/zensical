@@ -5,13 +5,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import re
 from base64 import b64decode, b64encode
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 import jupytext
 import mistune
@@ -22,6 +25,7 @@ from markdown.extensions.toc import nest_toc_tokens, slugify, unique
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 from nbconvert.exporters import HTMLExporter
+from nbconvert.filters import clean_html
 from nbconvert.filters.highlight import _pygments_highlight
 from nbconvert.filters.markdown_mistune import IPythonRenderer, MarkdownWithMath
 from nbconvert.nbconvertapp import NbConvertApp
@@ -61,12 +65,53 @@ def _protect_html(content: str) -> str:
     return f"<!--zensical:notebook-html:{encoded}-->"
 
 
+class _ImageRenderer(IPythonRenderer):
+    """Track local image bytes while retaining nbconvert's embedding rules."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.image_dependencies: dict[str, str | None] = {}
+
+    def _src_to_base64(self, src: str) -> str | None:
+        try:
+            url = urlsplit(src)
+        except ValueError:
+            return None
+        remote = url.netloc or (url.scheme and not os.path.isabs(src))
+        if remote or not url.path:
+            return None
+        local = src if url.scheme else unquote(url.path)
+        path = Path(os.path.abspath(Path(self.path) / local))
+        if not path.is_relative_to(Path(self.path).absolute()):
+            return None
+        try:
+            embedded = super()._src_to_base64(local)
+        except OSError:
+            embedded = None
+        self.image_dependencies[str(path)] = (
+            hashlib.sha256(b64decode(embedded.split(",", 1)[1])).hexdigest()
+            if embedded is not None
+            else None
+        )
+        return embedded
+
+
 class _NotebookHtml(Preprocessor):
     """Restore nbconvert HTML into Python-Markdown's raw HTML stash."""
 
+    def __init__(self, md: Markdown, extension: _NotebookExtension) -> None:
+        super().__init__(md)
+        self.extension = extension
+
     def run(self, lines: list[str]) -> list[str]:
+        def stash(match: re.Match[str]) -> str:
+            self.extension.protected_html.add(
+                len(self.md.htmlStash.rawHtmlBlocks)
+            )
+            return self.md.htmlStash.store(b64decode(match[1]).decode())
+
         content = _NOTEBOOK_HTML.sub(
-            lambda match: self.md.htmlStash.store(b64decode(match[1]).decode()),
+            stash,
             "\n".join(lines),
         )
         return content.split("\n")
@@ -80,15 +125,25 @@ class _NotebookCells(Treeprocessor):
         self.extension = extension
 
     def run(self, root: Element) -> None:
+        renderer = self.extension.renderer
+        if renderer.embed_images:
+            # Raw Markdown HTML is stashed by Python-Markdown. Nbconvert code
+            # and rich outputs must remain outside the image embedding pass.
+            blocks = self.md.htmlStash.rawHtmlBlocks
+            for index, block in enumerate(blocks):
+                if index in self.extension.protected_html:
+                    continue
+                if isinstance(block, str) and "<img" in block.lower():
+                    blocks[index] = renderer._html_embed_images(block)
         for cell in root.iter("div"):
             if "jp-MarkdownCell" not in cell.get("class", "").split():
                 continue
             data = cell.attrib.pop("data-zensical-attachments", "")
             attachments = json.loads(b64decode(data)) if data else {}
-            renderer = IPythonRenderer(attachments=attachments)
+            renderer.attachments = attachments
             for image in cell.iter("img"):
                 source = image.get("src", "")
-                if source.startswith("attachment:"):
+                if source.startswith("attachment:") or renderer.embed_images:
                     embedded = renderer._embed_image_or_attachment(source)
                     image.set("src", embedded)
             if self.extension.title is None:
@@ -111,26 +166,39 @@ class _NotebookCells(Treeprocessor):
 class _NotebookExtension(Extension):
     """Add notebook handling to a single site Markdown conversion."""
 
-    def __init__(self) -> None:
+    def __init__(self, path: str, options: dict[str, Any]) -> None:
         super().__init__()
         self.title: str | None = None
+        self.protected_html: set[int] = set()
+        self.renderer = _ImageRenderer(
+            path=str(Path(path).absolute().parent),
+            embed_images=options.get("embed_images", False),
+        )
 
     def extendMarkdown(self, md: Markdown) -> None:
         # Macros (35) and whitespace normalization (30) must run before the
         # stash placeholders are inserted. Rich output links are then handled
         # by LinksPostprocessor alongside other raw HTML.
-        md.preprocessors.register(_NotebookHtml(md), "notebook_html", 29)
+        md.preprocessors.register(_NotebookHtml(md, self), "notebook_html", 29)
         cells = _NotebookCells(md, self)
-        md.treeprocessors.register(cells, "notebook_cells", 2)
+        # Images are embedded before TOC postprocessing and link rewriting.
+        md.treeprocessors.register(cells, "notebook_cells", 8)
 
 
 def render_markdown(
-    content: str, source: str, url: str, metadata: str, toc_depth: int
+    content: str,
+    source: str,
+    url: str,
+    metadata: str,
+    toc_depth: int,
+    *,
+    path: str,
+    exporter_options: dict[str, Any],
 ) -> dict[str, Any]:
     """Process notebook Markdown with the configured site extensions."""
     from zensical.markdown.render import render as render_site  # noqa: PLC0415
 
-    extension = _NotebookExtension()
+    extension = _NotebookExtension(path, exporter_options)
     rendered = render_site(
         content,
         source,
@@ -148,6 +216,7 @@ def render_markdown(
 
     rendered["title"] = extension.title
     rendered["toc"] = limit_depth(rendered["toc"])
+    rendered["image_dependencies"] = extension.renderer.image_dependencies
     return rendered
 
 
@@ -168,7 +237,7 @@ class _NotebookExporter(HTMLExporter):
         return super().from_notebook_node(nb, resources=resources, **kwargs)
 
 
-class _NotebookMarkdown(IPythonRenderer):
+class _NotebookMarkdown(_ImageRenderer):
     """Render notebook headings and collect matching TOC entries."""
 
     def __init__(self, toc_depth: int, mathjax_version: int) -> None:
@@ -189,11 +258,15 @@ class _NotebookMarkdown(IPythonRenderer):
                 "html": text,
             }
             self.toc_tokens.append(token)
-        return (
-            f'<h{level} id="{target}">{text}'
-            f'<a class="anchor-link headerlink" href="#{target}">'
-            f"{self.anchor_link_text}</a></h{level}>\n"
+        anchor = (
+            ""
+            if self.exclude_anchor_links
+            else (
+                f'<a class="anchor-link headerlink" href="#{target}">'
+                f"{self.anchor_link_text}</a>"
+            )
         )
+        return f'<h{level} id="{target}">{text}{anchor}</h{level}>\n'
 
     def inline_math(self, body: str) -> str:
         """Render inline math with delimiters recognized by site runtimes."""
@@ -309,8 +382,8 @@ def _export(exporter: Any, source: Any, resources: dict | None = None) -> str:
 
 def render(
     path: str, options: dict[str, Any], execute: bool
-) -> tuple[str, list, str | None]:
-    """Return the HTML fragment, TOC tokens, and first H1 title."""
+) -> tuple[str, list, str | None, dict[str, str | None]]:
+    """Return HTML, TOC tokens, the first H1 title, and image dependencies."""
     source, language = _source(Path(path))
     app = _app(options, execute)
     # One renderer is shared across cells so heading IDs remain unique.
@@ -342,6 +415,21 @@ def render(
                 PrefixLoader({"mkdocs_html": FileSystemLoader(str(TEMPLATES))}),
             )
         )
+    exporter_options = dict(options["html_exporter_options"])
+    # Input visibility is owned by show_input/no_input. Prompt options remain
+    # available unless hiding is required by no_input or no_prompt.
+    exclude_input = not options["show_input"] or options["no_input"]
+    exporter_options["exclude_input"] = exclude_input
+    if options["no_input"] or options["no_prompt"]:
+        exporter_options.update(
+            exclude_input_prompt=True, exclude_output_prompt=True
+        )
+
+    def preserve_html(value: Any) -> str:
+        """Keep trusted notebook HTML and unencoded SVG output intact."""
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    sanitize = exporter_options.get("sanitize_html", False)
     html = _NotebookExporter(
         config=app.config,
         template_name="lab",
@@ -355,13 +443,19 @@ def render(
             "markdown2html": markdown_html,
             "protect_html": _protect_html,
             "latex_output": _latex_output,
-            "clean_html": lambda value: (
-                value.decode() if isinstance(value, bytes) else str(value)
-            ),
+            "clean_html": clean_html if sanitize else preserve_html,
         },
         theme=options["theme"],
         mathjax_url=mathjax_url,
+        **exporter_options,
     )
+    renderer.embed_images = html.embed_images
+    renderer.path = str(Path(path).absolute().parent)
+    renderer.anchor_link_text = html.anchor_link_text
+    renderer.exclude_anchor_links = html.exclude_anchor_links
+    # Lexer options are forwarded when provided by the installed exporter.
+    if html.has_trait("lexer_options"):
+        renderer.lexer_options = html.lexer_options
     content = _export(
         html,
         source,
@@ -385,4 +479,4 @@ def render(
 
     tokens = nest_toc_tokens(renderer.toc_tokens)
     title = next((item["name"] for item in tokens if item["level"] == 1), None)
-    return content, tokens, title
+    return content, tokens, title, renderer.image_dependencies

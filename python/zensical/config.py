@@ -27,6 +27,7 @@ import fnmatch
 import functools
 import hashlib
 import importlib
+import json
 import os
 import pickle
 import re
@@ -2369,6 +2370,54 @@ def _normalize_privacy(value: dict[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
+def _validate_notebook_exporter_options(options: dict[str, Any]) -> None:
+    """Validate exporter traits without constructing a notebook pipeline."""
+    from nbconvert.exporters import HTMLExporter  # noqa: PLC0415
+    from traitlets import Bool, HasTraits, Int, TraitError  # noqa: PLC0415
+
+    managed = {
+        "template_name",
+        "template_file",
+        "template_extension",
+        "template_paths",
+        "extra_template_paths",
+        "extra_template_basedirs",
+        "filters",
+        "preprocessors",
+        "default_preprocessors",
+        "theme",
+        "mathjax_url",
+    }
+    traits = HTMLExporter.class_traits(config=True)
+    owner = HasTraits()
+    for name, value in options.items():
+        label = f"mkdocs-jupyter html_exporter_options.{name}"
+        if name in managed:
+            raise ConfigurationError(
+                f"{label} is managed by the notebook pipeline; "
+                "use the dedicated plugin settings"
+            )
+        if name not in traits:
+            raise ConfigurationError(f"unknown {label}")
+        trait = traits[name]
+        # Numeric coercions accepted by Bool and Int traits are not useful
+        # in configuration. Explicit values are required instead.
+        if isinstance(trait, Bool) and type(value) is not bool:
+            raise ConfigurationError(f"invalid {label}: expected a boolean")
+        if isinstance(trait, Int) and type(value) is not int:
+            raise ConfigurationError(f"invalid {label}: expected an integer")
+        try:
+            trait._validate(owner, value)
+        except TraitError as error:
+            raise ConfigurationError(f"invalid {label}: {error}") from error
+    try:
+        json.dumps(options, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise ConfigurationError(
+            "mkdocs-jupyter html_exporter_options must contain JSON values"
+        ) from error
+
+
 def _normalize_jupyter(
     value: dict[str, Any], *, root: str = "."
 ) -> dict[str, Any]:
@@ -2398,11 +2447,19 @@ def _normalize_jupyter(
         "mathjax_version": 4,
         "custom_mathjax_url": "",
         "custom_template": None,
+        "html_exporter_options": {},
         "cache": True,
         "cache_dir": ".cache/mkdocs-jupyter",
     }
     _reject_unknown_options("mkdocs-jupyter", value, set(defaults))
     value = {**defaults, **value}
+    exporter_options = value["html_exporter_options"]
+    if not isinstance(exporter_options, dict) or not all(
+        isinstance(name, str) for name in exporter_options
+    ):
+        raise ConfigurationError(
+            "mkdocs-jupyter html_exporter_options must map names to values"
+        )
     for name in ("include", "ignore", "execute_ignore"):
         if not isinstance(value[name], list) or not all(
             isinstance(pattern, str) for pattern in value[name]
@@ -2433,6 +2490,8 @@ def _normalize_jupyter(
             "mkdocs-jupyter is enabled, but notebook support is not installed. "
             "Install zensical[jupyter] or disable the plugin."
         )
+    if exporter_options and find_spec("nbconvert") is not None:
+        _validate_notebook_exporter_options(exporter_options)
     _validate_string_options(
         "mkdocs-jupyter",
         value,

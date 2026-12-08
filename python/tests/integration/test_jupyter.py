@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1084,6 +1085,219 @@ def test_notebook_dark_palette_options(
     assert _string_attribute(wrapper, "data-jupyter-dark-scheme") == "night"
     selector = _string_attribute(wrapper, "data-jupyter-dark-selector")
     assert selector == "body.night"
+
+
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+@pytest.mark.parametrize("extension", ["ipynb", "py", "md"])
+def test_notebook_embeds_local_images(
+    tmp_path: Path,
+    processor: str,
+    extension: str,
+) -> None:
+    # Markdown images and raw HTML images are embedded from the notebook's
+    # directory. Literal code and rich HTML outputs must remain untouched.
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"] = [
+        '# Pictures\n\n![Markdown](space%20image.png "Caption")\n\n',
+        '<img src="diagram.svg" alt="Inline" width="17" data-kind="kept">\n\n',
+        '<div><img src="diagram.svg" alt="Block"></div>\n\n',
+        "![Missing](missing.png)\n\n![Remote](https://example.test/remote.png)\n\n",
+        "![Outside](../outside.png)\n\n",
+        '```html\n<img src="space%20image.png" alt="Literal">\n```\n',
+    ]
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {"text/html": '<img src="diagram.svg" alt="Output">'},
+        }
+    ]
+    config, settings = _site_markdown_project(
+        tmp_path, notebook, f"demo.{extension}"
+    )
+    settings["markdown_extensions"].append("fenced_code")
+    png = b"local PNG bytes"
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+    (tmp_path / "docs/space image.png").write_bytes(png)
+    (tmp_path / "docs/diagram.svg").write_bytes(svg)
+    (tmp_path / "outside.png").write_bytes(b"outside the notebook directory")
+    settings["plugins"]["mkdocs-jupyter"].update(
+        markdown_cell_processor=processor,
+        html_exporter_options={"embed_images": True},
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    markdown = page.select_one("img[alt=Markdown]")
+    assert _string_attribute(markdown, "src") == (
+        "data:image/png;base64," + b64encode(png).decode()
+    )
+    assert _string_attribute(markdown, "title") == "Caption"
+    inline = page.select_one("img[alt=Inline]")
+    assert _string_attribute(inline, "src") == (
+        "data:image/svg+xml;base64," + b64encode(svg).decode()
+    )
+    assert _string_attribute(inline, "width") == "17"
+    assert _string_attribute(inline, "data-kind") == "kept"
+    block = page.select_one("img[alt=Block]")
+    assert _string_attribute(block, "src") == _string_attribute(inline, "src")
+    missing = page.select_one("img[alt=Missing]")
+    assert _string_attribute(missing, "src") == "../missing.png"
+    remote = page.select_one("img[alt=Remote]")
+    assert _string_attribute(remote, "src") == "https://example.test/remote.png"
+    outside = page.select_one("img[alt=Outside]")
+    assert not _string_attribute(outside, "src").startswith("data:")
+    assert page.select_one("img[alt=Literal]") is None
+    code = page.select_one(".jp-MarkdownCell pre")
+    assert code is not None
+    assert 'src="space%20image.png"' in code.get_text()
+    if extension == "ipynb":
+        output = page.select_one("img[alt=Output]")
+        assert _string_attribute(output, "src") == "../diagram.svg"
+
+
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+def test_image_bytes_invalidate_executed_notebook_cache(
+    tmp_path: Path,
+    processor: str,
+) -> None:
+    # A counter makes execution observable: unchanged images reuse conversion,
+    # while changed, removed, and newly present images require reconversion.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = ["# Pictures\n\n![Image](picture.png)\n"]
+    notebook["cells"][1]["source"] = [
+        "from pathlib import Path\n"
+        "counter = Path('counter.txt')\n"
+        "count = int(counter.read_text()) if counter.exists() else 0\n"
+        "counter.write_text(str(count + 1))\nprint(count + 1)"
+    ]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    image = tmp_path / "docs/picture.png"
+    image.write_bytes(b"FIRST")
+    original_times = image.stat()
+    counter = tmp_path / "docs/counter.txt"
+    settings["plugins"]["mkdocs-jupyter"].update(
+        execute=True,
+        allow_errors=False,
+        markdown_cell_processor=processor,
+        html_exporter_options={"embed_images": True},
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    assert counter.read_text() == "1"
+
+    image.write_bytes(b"SECOND")
+    os.utime(image, (original_times.st_atime, original_times.st_mtime))
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    assert counter.read_text() == "2"
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    assert "data:image/png;base64," + b64encode(b"SECOND").decode() in html
+
+    image.unlink()
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    assert counter.read_text() == "3"
+
+    image.write_bytes(b"THIRD")
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    assert counter.read_text() == "4"
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    assert "data:image/png;base64," + b64encode(b"THIRD").decode() in html
+
+
+@pytest.mark.parametrize("exclude_anchors", [False, True])
+def test_notebook_exporter_heading_options(
+    tmp_path: Path,
+    exclude_anchors: bool,
+) -> None:
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, _notebook(saved_output=True))
+    options = _normalize_jupyter({"cache_dir": str(tmp_path / "cache")})
+    jupyter.render(str(source), json.dumps(options))
+    options["html_exporter_options"] = {
+        "anchor_link_text": "Link",
+        "exclude_anchor_links": exclude_anchors,
+        "exclude_input": True,
+        "exclude_output": True,
+    }
+
+    rendered = jupyter.render(str(source), json.dumps(options))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    anchors = page.select(".headerlink")
+    assert [anchor.get_text() for anchor in anchors] == (
+        [] if exclude_anchors else ["Link", "Link"]
+    )
+    assert page.select_one(".jp-CodeCell .jp-InputArea") is not None
+    assert page.select_one(".jp-OutputArea-output") is None
+    assert rendered["title"] == "Notebook title"
+    assert rendered["toc"][0]["children"][0]["id"] == "section"
+
+
+def test_notebook_exporter_preserves_plugin_settings(tmp_path: Path) -> None:
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, _notebook(saved_output=True))
+    options = _normalize_jupyter(
+        {
+            "cache": False,
+            "show_input": False,
+            "no_prompt": True,
+            "include_requirejs": True,
+            "html_exporter_options": {
+                "exclude_input": False,
+                "exclude_input_prompt": False,
+                "exclude_output_prompt": False,
+                "require_js_url": "/require.js",
+            },
+        }
+    )
+
+    rendered = jupyter.render(str(source), json.dumps(options))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    inputs = page.select(
+        ".jp-CodeCell .jp-InputArea, .jp-InputPrompt, .jp-OutputPrompt"
+    )
+    assert inputs == []
+    assert page.select_one(".jp-OutputArea-output") is not None
+    assert page.select_one('script[src="/require.js"]') is not None
+
+
+def test_notebook_exporter_sanitizes_html(tmp_path: Path) -> None:
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"] = ["# Safe\n\n<script>markdown()</script>"]
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {
+                "text/html": "<script>output()</script><p>Safe output</p>"
+            },
+        }
+    ]
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, notebook)
+    options = _normalize_jupyter(
+        {
+            "cache": False,
+            "html_exporter_options": {"sanitize_html": True},
+        }
+    )
+
+    rendered = jupyter.render(str(source), json.dumps(options))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    assert page.select_one(".jp-MarkdownCell script") is None
+    assert page.select_one(".jp-OutputArea-output script") is None
+    assert "Safe output" in page.get_text()
 
 
 @pytest.mark.parametrize("directory_urls", [True, False])

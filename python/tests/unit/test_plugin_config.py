@@ -183,6 +183,73 @@ def test_notebook_dark_options(selector: str | None) -> None:
     assert settings["dark_selector"] == selector
 
 
+@pytest.mark.parametrize("options", [None, [], True, {1: "value"}])
+def test_invalid_notebook_exporter_mapping(options: Any) -> None:
+    with pytest.raises(ConfigurationError, match="html_exporter_options"):
+        _convert_plugins(
+            {
+                "mkdocs-jupyter": {
+                    "enabled": False,
+                    "html_exporter_options": options,
+                }
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"embed_images": True, "anchor_link_text": "Link"},
+        {"raw_mimetypes": ["text/html"], "exclude_output": True},
+        {"require_js_url": "/assets/require.js", "language_code": "fr"},
+    ],
+)
+def test_notebook_exporter_options(options: dict[str, Any]) -> None:
+    pytest.importorskip("nbconvert")
+
+    plugins = _convert_plugins(
+        {
+            "mkdocs-jupyter": {
+                "enabled": False,
+                "html_exporter_options": options,
+            }
+        }
+    )
+
+    assert plugins["jupyter"]["config"]["html_exporter_options"] == options
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"unknown": True},
+        {"HTMLExporter.embed_images": True},
+        {"embed_images": "true"},
+        {"embed_images": 1},
+        {"anchor_link_text": False},
+        {"raw_mimetypes": [1]},
+        {"lexer_options": {"value": float("nan")}},
+        {"template_name": "classic"},
+        {"filters": {}},
+        {"preprocessors": []},
+        {"theme": "dark"},
+        {"mathjax_url": "/math.js"},
+    ],
+)
+def test_invalid_notebook_exporter_options(options: dict[str, Any]) -> None:
+    pytest.importorskip("nbconvert")
+
+    with pytest.raises(ConfigurationError, match="html_exporter_options"):
+        _convert_plugins(
+            {
+                "mkdocs-jupyter": {
+                    "enabled": False,
+                    "html_exporter_options": options,
+                }
+            }
+        )
+
+
 def test_normalizes_defaults_and_complex_options() -> None:
     plugins = _convert_plugins(
         {
