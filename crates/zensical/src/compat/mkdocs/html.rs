@@ -308,7 +308,8 @@ impl Visitor for RebaseUrls<'_> {
                 self.href = false;
             }
             CallbackEvent::AttributeName { name } => {
-                self.attribute = matches!(*name, b"href" | b"src");
+                self.attribute =
+                    matches!(*name, b"href" | b"src" | b"data-mathjax-url");
                 self.href = *name == b"href";
             }
             CallbackEvent::AttributeValue { value } if self.attribute => {

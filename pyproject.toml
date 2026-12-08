@@ -64,9 +64,6 @@ dependencies = [
     "zensical-ui==0.0.44",
 ]
 
-[project.optional-dependencies]
-jupyter = ["ipykernel>=6,<8", "jupytext>=1.13.8,<2", "nbconvert>=7.2.9,<8"]
-
 [project.urls]
 Homepage = "https://zensical.org/"
 Documentation = "https://zensical.org/docs/"
@@ -82,8 +79,11 @@ build = ["maturin>=1.10.2"]
 dev = [
     { include-group = "build" },
     "beautifulsoup4>=4.14.3",
+    "ipykernel>=6,<8",
+    "jupytext>=1.13.8,<2",
     "lxml>=6.1.0",
     "mkdocstrings[python]>=1.0.6",
+    "nbconvert>=7.2.9,<8",
     "pandas>=2.3.3",
     "pytest>=9.0.3",
     "ruff>=0.12.8",

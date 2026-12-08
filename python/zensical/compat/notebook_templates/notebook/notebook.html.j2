@@ -8,7 +8,7 @@
     <script src="{{ resources.require_js_url }}"></script>
   {% endif %}
   {% if "widgets" in nb.metadata %}
-    {{ jupyter_widgets(resources.jupyter_widgets_base_url, resources.html_manager_semver_range, resources.widget_renderer_url) }}
+    {% include "notebook_widgets.html.j2" %}
   {% endif %}
   {% if resources.zensical.markdown_cell_processor == "jupyter" %}
     {% if resources.zensical.mathjax_version == 2 %}
@@ -79,7 +79,7 @@
   <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
     {% if cell.metadata.get("tags") %}
       <div class="celltoolbar">
-        {% for tag in cell.metadata.tags %}<span class="cell-tag">{{ tag }}</span>{% endfor %}
+        {% for tag in cell.metadata.tags %}<span class="cell-tag">{{ tag | e }}</span>{% endfor %}
       </div>
     {% endif %}
     <div class="CodeMirror cm-s-jupyter">

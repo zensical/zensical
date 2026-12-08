@@ -907,8 +907,10 @@ fn read_documents(
             return Ok(None);
         }
         let notebook = match &notebooks {
-            Some(plugin) => jupyter::matches(plugin, &docs_root.join(&source))?,
-            None => false,
+            Some(plugin) if !input.source.is_generated() => {
+                jupyter::matches(plugin, &docs_root.join(&source))?
+            }
+            _ => false,
         };
         if !markdown && !notebook {
             return Ok(None);
@@ -1053,24 +1055,30 @@ fn render_markdown(
             &document.source,
             &route.url,
             document.meta,
+            &document.title,
+            navigation_title,
         )?;
-        let title = navigation_title
-            .map(str::to_owned)
-            .or(title)
-            .unwrap_or_else(|| document.title.clone());
-        let name = document.source.file_name();
-        let parent = route
-            .destination
-            .as_str()
-            .rsplit_once('/')
-            .map(|(parent, _)| parent);
-        let base = config.get_base_path();
-        let base = base.trim_end_matches('/');
-        let url = match parent {
-            Some(parent) => format!("{base}/{parent}/{name}"),
-            None => format!("{base}/{name}"),
-        };
-        properties.insert("nb_url".into(), Dynamic::String(url));
+        let title = title.unwrap_or_else(|| document.title.clone());
+        if matches!(
+            plugin.config.get("include_source"),
+            Some(Dynamic::Bool(true))
+        ) {
+            let name = document.source.file_name();
+            let parent = route
+                .destination
+                .as_str()
+                .rsplit_once('/')
+                .map(|(parent, _)| parent);
+            let path = match parent {
+                Some(parent) => format!("{parent}/{name}"),
+                None => name.to_owned(),
+            };
+            let base = config.get_base_path();
+            let base = base.trim_end_matches('/');
+            let path = Uri::from_parts(path.as_str(), "");
+            let url = format!("{base}/{path}");
+            properties.insert("nb_url".into(), Dynamic::String(url));
+        }
         (markdown, title)
     } else {
         Markdown::new(
@@ -1094,7 +1102,7 @@ fn render_markdown(
         .is_some_and(JupyterPlugin::uses_site_markdown);
     let source_url = if notebook && !site_markdown {
         // nbconvert URLs are relative to the source file's directory.
-        Uri::from(document.source.as_str()).to_string()
+        Uri::from_parts(document.source.as_str(), "").to_string()
     } else {
         PageRoute::from_source(config, document.source.clone())?.url
     };

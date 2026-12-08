@@ -74,6 +74,8 @@ def render(
     source: str | None = None,
     url: str | None = None,
     metadata: str = "{}",
+    page_title: str | None = None,
+    navigation_title: str | None = None,
 ) -> dict[str, Any]:
     """Return notebook HTML and page structure."""
     from zensical.compat import notebook  # noqa: PLC0415
@@ -104,7 +106,7 @@ def render(
                 converted = None
     write_cache = converted is None
     if converted is None:
-        content, tokens, title, dependencies = notebook.render(
+        content, tokens, title, dependencies, html_token = notebook.render(
             path, settings, execute
         )
         converted = {
@@ -112,8 +114,11 @@ def render(
             "toc_tokens": tokens,
             "title": title,
             "image_dependencies": dependencies,
+            "html_token": html_token,
         }
-    if settings["markdown_cell_processor"] == "mkdocs":
+    rendered: dict[str, Any]
+    site_markdown = settings["markdown_cell_processor"] == "mkdocs"
+    if site_markdown:
         if source is None or url is None:
             raise ValueError("Site Markdown requires source path and page URL")
         # Site extensions are run on nbconvert cache hits too.
@@ -125,6 +130,10 @@ def render(
             settings["toc_depth"],
             path=path,
             exporter_options=settings["html_exporter_options"],
+            html_token=converted["html_token"],
+            page_title=page_title,
+            navigation_title=navigation_title,
+            ignore_h1_titles=settings["ignore_h1_titles"],
         )
         dependencies = rendered.pop("image_dependencies")
         previous_images = converted.get("markdown_image_dependencies", {})
@@ -137,8 +146,10 @@ def render(
             "title": converted["title"],
             "meta": json.loads(metadata),
         }
-    if settings["ignore_h1_titles"]:
+    if settings["ignore_h1_titles"] and not site_markdown:
         rendered["title"] = None
+    if settings["html_exporter_options"].get("sanitize_html", False):
+        notebook.sanitize_toc(rendered["toc"])
     if cache_path is not None and write_cache:
         logger.info("Writing notebook cache: %s", path)
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,7 +218,7 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "markdown_cell_processor",
         "html_exporter_options",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v7\0")
+    digest = hashlib.sha256(b"zensical-notebook-v8\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")

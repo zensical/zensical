@@ -44,7 +44,8 @@ pub fn matches(config: &JupyterPlugin, path: &Path) -> Result<bool> {
 /// Convert a notebook with the upstream nbconvert implementation.
 pub fn render(
     config: &JupyterPlugin, path: &Path, source: &SourcePath, url: &str,
-    meta: BTreeMap<String, Dynamic>,
+    meta: BTreeMap<String, Dynamic>, page_title: &str,
+    navigation_title: Option<&str>,
 ) -> Result<(Markdown, Option<String>)> {
     let options = serde_json::to_string(&config.config)?;
     let path = path.to_string_lossy();
@@ -53,16 +54,32 @@ pub fn render(
         py.import("zensical.compat.jupyter")?
             .call_method1(
                 "render",
-                (path.as_ref(), options, source.as_str(), url, metadata),
+                (
+                    path.as_ref(),
+                    options,
+                    source.as_str(),
+                    url,
+                    metadata,
+                    page_title,
+                    navigation_title,
+                ),
             )?
             .extract::<Notebook>()
     })?;
-    let title = notebook
-        .meta
-        .get("title")
-        .filter(|value| !matches!(value, Dynamic::Null))
-        .map(ToString::to_string)
-        .or(notebook.title);
+    let title = if let Some(title) = navigation_title {
+        if config.uses_site_markdown() {
+            notebook.title.or_else(|| Some(title.to_owned()))
+        } else {
+            Some(title.to_owned())
+        }
+    } else {
+        notebook
+            .meta
+            .get("title")
+            .filter(|value| !matches!(value, Dynamic::Null))
+            .map(ToString::to_string)
+            .or(notebook.title)
+    };
     Ok((
         Markdown::from_html(notebook.content, notebook.toc, notebook.meta),
         title,

@@ -2488,7 +2488,8 @@ def _normalize_jupyter(
     ):
         raise ConfigurationError(
             "mkdocs-jupyter is enabled, but notebook support is not installed. "
-            "Install zensical[jupyter] or disable the plugin."
+            "nbconvert and jupytext must be installed. "
+            "ipykernel is required to execute Python notebooks."
         )
     if exporter_options and find_spec("nbconvert") is not None:
         _validate_notebook_exporter_options(exporter_options)
@@ -2539,6 +2540,24 @@ def _normalize_jupyter(
         raise ConfigurationError(
             "mkdocs-jupyter remove_tag_config must be a mapping"
         )
+    tag_names = {
+        "remove_cell_tags",
+        "remove_all_outputs_tags",
+        "remove_single_output_tags",
+        "remove_input_tags",
+    }
+    tag_config = value["remove_tag_config"]
+    _reject_unknown_options(
+        "mkdocs-jupyter remove_tag_config", tag_config, tag_names
+    )
+    for name, tags in tag_config.items():
+        if not isinstance(tags, list) or not all(
+            isinstance(tag, str) for tag in tags
+        ):
+            raise ConfigurationError(
+                f"mkdocs-jupyter remove_tag_config {name} "
+                "must be a list of strings"
+            )
     if not isinstance(value["data_files"], dict) or not all(
         isinstance(path, str)
         and isinstance(files, list)

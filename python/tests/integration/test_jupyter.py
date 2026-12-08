@@ -28,9 +28,6 @@ from zensical.config import ConfigurationError, _normalize_jupyter
 if TYPE_CHECKING:
     from bs4 import Tag
 
-pytest.importorskip("nbconvert")
-pytest.importorskip("jupytext")
-
 
 def _notebook(*, saved_output: bool) -> dict:
     return {
@@ -1271,9 +1268,15 @@ def test_notebook_exporter_preserves_plugin_settings(tmp_path: Path) -> None:
     assert page.select_one('script[src="/require.js"]') is not None
 
 
-def test_notebook_exporter_sanitizes_html(tmp_path: Path) -> None:
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+def test_notebook_exporter_sanitizes_html(
+    tmp_path: Path, processor: str
+) -> None:
     notebook = _notebook(saved_output=True)
-    notebook["cells"][0]["source"] = ["# Safe\n\n<script>markdown()</script>"]
+    notebook["cells"][0]["source"] = [
+        '# Safe\n\n## <span onclick="unsafe()">Heading</span>\n\n',
+        "<script>markdown()</script>",
+    ]
     notebook["cells"][1]["outputs"] = [
         {
             "output_type": "display_data",
@@ -1283,21 +1286,57 @@ def test_notebook_exporter_sanitizes_html(tmp_path: Path) -> None:
             },
         }
     ]
-    source = tmp_path / "demo.ipynb"
-    _write_notebook(source, notebook)
-    options = _normalize_jupyter(
-        {
-            "cache": False,
-            "html_exporter_options": {"sanitize_html": True},
-        }
+    notebook["cells"][1]["metadata"]["tags"] = [
+        '<script id="tag">tag()</script>'
+    ]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    settings["plugins"]["mkdocs-jupyter"].update(
+        markdown_cell_processor=processor,
+        include_requirejs=True,
+        html_exporter_options={"sanitize_html": True},
     )
+    config.write_text(safe_dump(settings), encoding="utf-8")
 
-    rendered = jupyter.render(str(source), json.dumps(options))
+    # The sanitized conversion must remain safe on both a miss and a cache hit.
+    for clean in (True, False):
+        zensical.build(str(config), {"clean": clean, "strict": True})
 
-    page = BeautifulSoup(rendered["content"], "html.parser")
-    assert page.select_one(".jp-MarkdownCell script") is None
-    assert page.select_one(".jp-OutputArea-output script") is None
-    assert "Safe output" in page.get_text()
+        html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+        page = BeautifulSoup(html, "html.parser")
+        assert page.select_one(".jp-MarkdownCell script") is None
+        assert page.select_one(".jp-OutputArea-output script") is None
+        assert page.select_one("script#tag") is None
+        assert page.select_one("[onclick]") is None
+        assert "Safe output" in page.get_text()
+        assert page.select_one('script[src*="require"]') is not None
+        wrapper = page.select_one(".jupyter-wrapper")
+        assert _string_attribute(wrapper, "data-jupyter-dark-scheme") == "slate"
+
+
+def test_site_markdown_sanitization_rejects_wrapper_breakouts(
+    tmp_path: Path,
+) -> None:
+    notebook = _notebook(saved_output=True)
+    forged = b64encode(b'<script id="forged">unsafe()</script>').decode()
+    notebook["cells"][0]["source"] = [
+        "# Title\n\n</div></div></div></div>\n\n",
+        '<script id="breakout">unsafe()</script>\n\n',
+        f"<!--zensical:notebook-html:{forged}-->\n\n",
+        f"<!--zensical:notebook-html:{'0' * 32}:{forged}-->\n\n",
+        '<a href="javascript:unsafe()" onclick="unsafe()">Link</a>',
+    ]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    plugin = settings["plugins"]["mkdocs-jupyter"]
+    plugin["html_exporter_options"] = {"sanitize_html": True}
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    assert page.select_one("script#breakout, script#forged, [onclick]") is None
+    assert page.select_one('a[href^="javascript:"]') is None
+    assert page.select_one(".jp-CodeCell pre") is not None
 
 
 @pytest.mark.parametrize("directory_urls", [True, False])
@@ -1761,3 +1800,225 @@ def test_serve_refreshes_notebook_and_evicts_cache(tmp_path: Path) -> None:
             process.kill()
             process.wait(timeout=5)
         log.close()
+
+
+@pytest.mark.parametrize("include_source", [True, False])
+@pytest.mark.parametrize("directory_urls", [True, False])
+def test_source_download_url_is_available_only_when_published(
+    tmp_path: Path, include_source: bool, directory_urls: bool
+) -> None:
+    # Reserved characters and the already encoded site prefix are retained.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    name = "café #?100%.ipynb"
+    _write_notebook(docs / name, _notebook(saved_output=True))
+    overrides = tmp_path / "overrides"
+    overrides.mkdir()
+    (overrides / "main.html").write_text(
+        "{% set url = page.nb_url if page.nb_url is defined else none %}"
+        '{{ {"nb_url": url} | tojson }}',
+        encoding="utf-8",
+    )
+    config = tmp_path / "mkdocs.yml"
+    config.write_text(
+        safe_dump(
+            {
+                "site_name": "Downloads",
+                "site_url": "https://example.com/docs%20guide/",
+                "use_directory_urls": directory_urls,
+                "theme": {"name": "material", "custom_dir": "overrides"},
+                "plugins": {
+                    "mkdocs-jupyter": {"include_source": include_source}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    destination = tmp_path / "site"
+    if directory_urls:
+        destination /= Path(name).stem
+        page_path = destination / "index.html"
+    else:
+        page_path = destination / Path(name).with_suffix(".html")
+    page = json.loads(page_path.read_text("utf-8"))
+    if include_source:
+        relative = f"{Path(name).stem}/{name}" if directory_urls else name
+        assert page["nb_url"] == f"/docs%20guide/{quote(relative)}"
+        assert (destination / name).read_bytes() == (docs / name).read_bytes()
+    else:
+        assert page["nb_url"] is None
+        assert not (destination / name).exists()
+
+
+@pytest.mark.parametrize("version", [3, 4])
+@pytest.mark.parametrize("directory_urls", [True, False])
+def test_relative_mathjax_url_is_rebased_for_notebook_route(
+    tmp_path: Path, version: int, directory_urls: bool
+) -> None:
+    docs = tmp_path / "docs"
+    guide = docs / "guide"
+    guide.mkdir(parents=True)
+    _write_notebook(guide / "demo.ipynb", _notebook(saved_output=True))
+    config = tmp_path / "mkdocs.yml"
+    config.write_text(
+        safe_dump(
+            {
+                "site_name": "Local MathJax",
+                "use_directory_urls": directory_urls,
+                "plugins": {
+                    "mkdocs-jupyter": {
+                        "mathjax_version": version,
+                        "custom_mathjax_url": "../assets/mathjax.js?x=1&y=2",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    relative_page = (
+        "guide/demo/index.html" if directory_urls else "guide/demo.html"
+    )
+    html = (tmp_path / "site" / relative_page).read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    loader = page.select_one("script[data-zensical-mathjax]")
+    loader_url = _string_attribute(loader, "data-mathjax-url")
+    resolved = urljoin(f"https://example.com/{relative_page}", loader_url)
+    assert resolved == "https://example.com/assets/mathjax.js?x=1&y=2"
+
+
+@pytest.mark.parametrize("tags", ["hide", None, 1, [1], {"hide": True}])
+def test_tag_removal_requires_lists_of_strings(tags: object) -> None:
+    message = "remove_input_tags must be a list of strings"
+    with pytest.raises(ConfigurationError, match=message):
+        _normalize_jupyter({"remove_tag_config": {"remove_input_tags": tags}})
+
+
+def test_tag_removal_rejects_unknown_options() -> None:
+    options = {"remove_tag_config": {"remove_imput_tags": ["hide"]}}
+
+    with pytest.raises(ConfigurationError, match="remove_imput_tags"):
+        _normalize_jupyter(options)
+
+
+def test_empty_tag_removal_lists_leave_cells_visible(tmp_path: Path) -> None:
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, _notebook(saved_output=True))
+    options = _normalize_jupyter(
+        {
+            "cache": False,
+            "remove_tag_config": {
+                "remove_cell_tags": [],
+                "remove_all_outputs_tags": [],
+                "remove_single_output_tags": [],
+                "remove_input_tags": [],
+            },
+        }
+    )
+
+    rendered = jupyter.render(str(source), json.dumps(options))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    assert page.select_one(".jp-MarkdownCell") is not None
+    assert page.select_one(".jp-CodeCell .jp-InputArea") is not None
+    assert page.select_one(".jp-OutputArea-output") is not None
+
+
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+@pytest.mark.parametrize("sanitize", [False, True])
+def test_notebook_widgets_initialize_after_instant_navigation(
+    tmp_path: Path, processor: str, sanitize: bool
+) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the widget runtime")
+    notebook = _notebook(saved_output=True)
+    notebook["metadata"]["widgets"] = {
+        "application/vnd.jupyter.widget-state+json": {
+            "version_major": 2,
+            "version_minor": 0,
+            "state": {
+                "slider": {
+                    "model_name": "IntSliderModel",
+                    "model_module": "@jupyter-widgets/controls",
+                    "model_module_version": "2.0.0",
+                    "state": {"value": 5},
+                }
+            },
+        },
+    }
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {
+                "application/vnd.jupyter.widget-view+json": {
+                    "version_major": 2,
+                    "version_minor": 0,
+                    "model_id": "slider",
+                }
+            },
+        }
+    ]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    settings["plugins"]["mkdocs-jupyter"].update(
+        markdown_cell_processor=processor,
+        html_exporter_options={"sanitize_html": sanitize},
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+    zensical.build(str(config), {"clean": True, "strict": True})
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    loader = page.select_one("script[data-zensical-widgets]")
+    assert loader is not None
+    state = page.select_one('script[type$="widget-state+json"]')
+    view = page.select_one('script[type$="widget-view+json"]')
+    assert state is not None
+    assert view is not None
+    assert json.loads(view.get_text())["model_id"] == "slider"
+    assert "slider" in json.loads(state.get_text())["state"]
+
+    subprocess.run(  # noqa: S603
+        [node, str(Path(__file__).with_name("notebook_widgets.cjs"))],
+        input=loader.get_text(),
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize("ignore_h1", [False, True])
+@pytest.mark.parametrize("navigation", [False, True])
+def test_site_markdown_notebook_exposes_page_title_context(
+    tmp_path: Path, ignore_h1: bool, navigation: bool
+) -> None:
+    # Metadata and navigation titles are exposed before macros are expanded.
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"] = [
+        "---\ntitle: Metadata {{ label }}\n---\n\n",
+        "# Notebook heading\n\nPage context: {{ page.title }}\n",
+    ]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    settings["plugins"]["macros"] = {}
+    settings["plugins"]["mkdocs-jupyter"]["ignore_h1_titles"] = ignore_h1
+    settings["extra"] = {"label": "rendered"}
+    if navigation:
+        settings["nav"] = [{"Navigation {{ label }}": "demo.ipynb"}]
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    page = BeautifulSoup(
+        (tmp_path / "site/demo/index.html").read_text("utf-8"), "html.parser"
+    )
+    expected = "Navigation rendered" if navigation else "Metadata rendered"
+    assert page.title is not None
+    assert page.title.get_text() == f"{expected} - Notebook Markdown"
+    cell = page.select_one(".jp-MarkdownCell")
+    assert cell is not None
+    assert f"Page context: {expected}" in cell.get_text(" ", strip=True)

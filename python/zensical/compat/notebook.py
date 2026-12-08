@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import secrets
 from base64 import b64decode, b64encode
 from copy import deepcopy
 from pathlib import Path
@@ -22,6 +23,7 @@ from bs4 import BeautifulSoup
 from jinja2 import FileSystemLoader, PrefixLoader, pass_context
 from markdown import Extension
 from markdown.extensions.toc import nest_toc_tokens, slugify, unique
+from markdown.postprocessors import Postprocessor
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 from nbconvert.exporters import HTMLExporter
@@ -54,15 +56,17 @@ _MATHJAX_URLS = {
     3: "https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js",
     4: "https://cdn.jsdelivr.net/npm/mathjax@4.1.3/tex-mml-chtml.js",
 }
-_NOTEBOOK_HTML = re.compile(r"<!--zensical:notebook-html:([A-Za-z0-9+/=]+)-->")
+_NOTEBOOK_HTML = re.compile(
+    r"<!--zensical:notebook-html:([a-f0-9]{32}):([A-Za-z0-9+/=]+)-->"
+)
 
 
-def _protect_html(content: str) -> str:
+def _protect_html(content: str, token: str) -> str:
     """Protect nbconvert HTML from site Markdown preprocessors."""
     if not content.strip():
         return ""
     encoded = b64encode(content.encode()).decode("ascii")
-    return f"<!--zensical:notebook-html:{encoded}-->"
+    return f"<!--zensical:notebook-html:{token}:{encoded}-->"
 
 
 class _ImageRenderer(IPythonRenderer):
@@ -105,16 +109,34 @@ class _NotebookHtml(Preprocessor):
 
     def run(self, lines: list[str]) -> list[str]:
         def stash(match: re.Match[str]) -> str:
+            if match[1] != self.extension.html_token:
+                return match[0]
             self.extension.protected_html.add(
                 len(self.md.htmlStash.rawHtmlBlocks)
             )
-            return self.md.htmlStash.store(b64decode(match[1]).decode())
+            return self.md.htmlStash.store(b64decode(match[2]).decode())
 
         content = _NOTEBOOK_HTML.sub(
             stash,
             "\n".join(lines),
         )
         return content.split("\n")
+
+
+class _NotebookSanitizer(Postprocessor):
+    """Keep generated fragments outside the site Markdown sanitization pass."""
+
+    def __init__(self, md: Markdown, extension: _NotebookExtension) -> None:
+        super().__init__(md)
+        self.extension = extension
+
+    def run(self, text: str) -> str:
+        for index in self.extension.protected_html:
+            if index not in self.extension.fragments:
+                blocks = self.md.htmlStash.rawHtmlBlocks
+                self.extension.fragments[index] = str(blocks[index])
+                blocks[index] = self.extension.placeholder(index)
+        return text
 
 
 class _NotebookCells(Treeprocessor):
@@ -166,23 +188,70 @@ class _NotebookCells(Treeprocessor):
 class _NotebookExtension(Extension):
     """Add notebook handling to a single site Markdown conversion."""
 
-    def __init__(self, path: str, options: dict[str, Any]) -> None:
+    def __init__(
+        self, path: str, options: dict[str, Any], html_token: str
+    ) -> None:
         super().__init__()
         self.title: str | None = None
         self.protected_html: set[int] = set()
+        self.html_token = html_token
+        self.fragments: dict[int, str] = {}
+        self.sanitize = options.get("sanitize_html", False)
         self.renderer = _ImageRenderer(
             path=str(Path(path).absolute().parent),
             embed_images=options.get("embed_images", False),
         )
 
     def extendMarkdown(self, md: Markdown) -> None:
-        # Macros (35) and whitespace normalization (30) must run before the
-        # stash placeholders are inserted. Rich output links are then handled
-        # by LinksPostprocessor alongside other raw HTML.
+        # Macros (35) and whitespace normalization (30) are applied before
+        # stash insertion. URLs are resolved later by the native HTML pass.
         md.preprocessors.register(_NotebookHtml(md, self), "notebook_html", 29)
         cells = _NotebookCells(md, self)
         # Images are embedded before TOC postprocessing and link rewriting.
         md.treeprocessors.register(cells, "notebook_cells", 8)
+        if self.sanitize:
+            # Trusted fragments are masked before raw HTML restoration (30).
+            # URLs are resolved after sanitization by the native HTML pass.
+            sanitizer = _NotebookSanitizer(md, self)
+            md.postprocessors.register(sanitizer, "notebook_sanitizer", 30.5)
+
+    def placeholder(self, index: int) -> str:
+        """Return a safe placeholder for a trusted exporter fragment."""
+        element_id = f"zensical-protected-{self.html_token}-{index}"
+        return f'<div id="{element_id}"></div>'
+
+    def sanitize_content(self, content: str) -> str:
+        """Sanitize Markdown and restore trusted exporter fragments."""
+        original = BeautifulSoup(content, "html.parser")
+        soup = BeautifulSoup(clean_html(content), "html.parser")
+        theme_attributes = (
+            "data-jupyter-theme",
+            "data-jupyter-dark-scheme",
+            "data-jupyter-dark-selector",
+            "data-jp-theme-light",
+            "data-jp-theme-name",
+        )
+        for selector in (".jupyter-wrapper", ".jp-Notebook"):
+            elements = zip(
+                original.select(selector), soup.select(selector), strict=False
+            )
+            for before, after in elements:
+                for name in theme_attributes:
+                    if name in before.attrs:
+                        after.attrs[name] = before.attrs[name]
+        # The unpredictable token cannot be forged from source Markdown.
+        # Runtime scripts and already-sanitized rich output are restored last.
+        content = str(soup)
+        for index, fragment in self.fragments.items():
+            content = content.replace(self.placeholder(index), fragment)
+        return content
+
+
+def sanitize_toc(sections: list[dict[str, Any]]) -> None:
+    """Sanitize heading HTML that is also rendered outside notebook cells."""
+    for section in sections:
+        section["content"] = clean_html(section["content"])
+        sanitize_toc(section["children"])
 
 
 def render_markdown(
@@ -194,16 +263,22 @@ def render_markdown(
     *,
     path: str,
     exporter_options: dict[str, Any],
+    html_token: str,
+    page_title: str | None = None,
+    navigation_title: str | None = None,
+    ignore_h1_titles: bool = False,
 ) -> dict[str, Any]:
     """Process notebook Markdown with the configured site extensions."""
     from zensical.markdown.render import render as render_site  # noqa: PLC0415
 
-    extension = _NotebookExtension(path, exporter_options)
+    extension = _NotebookExtension(path, exporter_options, html_token)
     rendered = render_site(
         content,
         source,
         url,
         metadata,
+        page_title,
+        navigation_title,
         extra_extensions=("md_in_html", extension),
     )
 
@@ -214,9 +289,12 @@ def render_markdown(
             if section["level"] <= toc_depth
         ]
 
-    rendered["title"] = extension.title
+    if rendered["title"] is None and not ignore_h1_titles:
+        rendered["title"] = extension.title
     rendered["toc"] = limit_depth(rendered["toc"])
     rendered["image_dependencies"] = extension.renderer.image_dependencies
+    if extension.sanitize:
+        rendered["content"] = extension.sanitize_content(rendered["content"])
     return rendered
 
 
@@ -346,7 +424,7 @@ def _app(options: dict[str, Any], execute: bool) -> NbConvertApp:
         )
         tag_config: dict[str, Any] = {"enabled": True}
         for name in names:
-            if name in options["remove_tag_config"]:
+            if options["remove_tag_config"].get(name):
                 # The upstream plugin applies the first configured tag only.
                 tag_config[name] = {options["remove_tag_config"][name][0]}
         config["TagRemovePreprocessor"] = tag_config
@@ -382,8 +460,8 @@ def _export(exporter: Any, source: Any, resources: dict | None = None) -> str:
 
 def render(
     path: str, options: dict[str, Any], execute: bool
-) -> tuple[str, list, str | None, dict[str, str | None]]:
-    """Return HTML, TOC tokens, the first H1 title, and image dependencies."""
+) -> tuple[str, list, str | None, dict[str, str | None], str]:
+    """Return HTML, TOC, title, image dependencies, and a protection token."""
     source, language = _source(Path(path))
     app = _app(options, execute)
     # One renderer is shared across cells so heading IDs remain unique.
@@ -430,6 +508,7 @@ def render(
         return value.decode() if isinstance(value, bytes) else str(value)
 
     sanitize = exporter_options.get("sanitize_html", False)
+    html_token = secrets.token_hex(16)
     html = _NotebookExporter(
         config=app.config,
         template_name="lab",
@@ -441,7 +520,7 @@ def render(
                 language, options["highlight_extra_classes"]
             ),
             "markdown2html": markdown_html,
-            "protect_html": _protect_html,
+            "protect_html": lambda content: _protect_html(content, html_token),
             "latex_output": _latex_output,
             "clean_html": clean_html if sanitize else preserve_html,
         },
@@ -479,4 +558,4 @@ def render(
 
     tokens = nest_toc_tokens(renderer.toc_tokens)
     title = next((item["name"] for item in tokens if item["level"] == 1), None)
-    return content, tokens, title, renderer.image_dependencies
+    return content, tokens, title, renderer.image_dependencies, html_token
