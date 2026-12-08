@@ -57,6 +57,8 @@ def matches(path: str, options: str) -> bool:
         return False
     if any(source.match(pattern) for pattern in settings["ignore"]):
         return False
+    if not any(source.match(pattern) for pattern in settings["include"]):
+        return False
     if source.suffix == ".md":
         try:
             notebook = jupytext.read(path)
@@ -65,7 +67,7 @@ def matches(path: str, options: str) -> bool:
                 return False
         except Exception:  # noqa: BLE001 - Match upstream's invalid Jupytext handling.
             return False
-    return any(source.match(pattern) for pattern in settings["include"])
+    return True
 
 
 def render(

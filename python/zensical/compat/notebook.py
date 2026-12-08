@@ -59,6 +59,9 @@ _MATHJAX_URLS = {
 _NOTEBOOK_HTML = re.compile(
     r"<!--zensical:notebook-html:([a-f0-9]{32}):([A-Za-z0-9+/=]+)-->"
 )
+_NOTEBOOK_PLACEHOLDER = re.compile(
+    r'<div id="zensical-protected-([a-f0-9]{32})-([0-9]+)"></div>'
+)
 
 
 def _protect_html(content: str, token: str) -> str:
@@ -131,11 +134,15 @@ class _NotebookSanitizer(Postprocessor):
         self.extension = extension
 
     def run(self, text: str) -> str:
-        for index in self.extension.protected_html:
-            if index not in self.extension.fragments:
+        extension = self.extension
+        # Postprocessors are rerun for TOC labels; masked blocks are skipped.
+        if len(extension.fragments) == len(extension.protected_html):
+            return text
+        for index in extension.protected_html:
+            if index not in extension.fragments:
                 blocks = self.md.htmlStash.rawHtmlBlocks
-                self.extension.fragments[index] = str(blocks[index])
-                blocks[index] = self.extension.placeholder(index)
+                extension.fragments[index] = str(blocks[index])
+                blocks[index] = extension.placeholder(index)
         return text
 
 
@@ -241,10 +248,12 @@ class _NotebookExtension(Extension):
                         after.attrs[name] = before.attrs[name]
         # The unpredictable token cannot be forged from source Markdown.
         # Runtime scripts and already-sanitized rich output are restored last.
-        content = str(soup)
-        for index, fragment in self.fragments.items():
-            content = content.replace(self.placeholder(index), fragment)
-        return content
+        def restore(match: re.Match[str]) -> str:
+            if match[1] != self.html_token:
+                return match[0]
+            return self.fragments.get(int(match[2]), match[0])
+
+        return _NOTEBOOK_PLACEHOLDER.sub(restore, str(soup))
 
 
 def sanitize_toc(sections: list[dict[str, Any]]) -> None:
