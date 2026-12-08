@@ -2369,7 +2369,9 @@ def _normalize_privacy(value: dict[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
-def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
+def _normalize_jupyter(
+    value: dict[str, Any], *, root: str = "."
+) -> dict[str, Any]:
     """Normalize the mkdocs-jupyter options without importing the plugin."""
     defaults: dict[str, Any] = {
         "enabled": True,
@@ -2393,6 +2395,7 @@ def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
         "data_files": {},
         "mathjax_version": 4,
         "custom_mathjax_url": "",
+        "custom_template": None,
         "cache": True,
         "cache_dir": ".cache/mkdocs-jupyter",
     }
@@ -2440,6 +2443,18 @@ def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
             "markdown_cell_processor",
         ),
     )
+    template = value["custom_template"]
+    if template is not None and not isinstance(template, str):
+        raise ConfigurationError(
+            "mkdocs-jupyter custom_template must be a string or null"
+        )
+    if template:
+        path = (Path(root) / template).resolve()
+        if value["enabled"] and not path.is_file():
+            raise ConfigurationError(
+                f"mkdocs-jupyter custom_template must be a file: {path}"
+            )
+        value["custom_template"] = str(path)
     if value["markdown_cell_processor"] not in ("jupyter", "mkdocs"):
         raise ConfigurationError(
             "mkdocs-jupyter markdown_cell_processor must be jupyter or mkdocs"
@@ -2515,7 +2530,9 @@ def _convert_plugins(value: Any, config: dict) -> dict:
         elif name == "rss":
             rss.append({"name": name, "config": _normalize_rss(data)})
         elif name == "mkdocs-jupyter":
-            plugins["jupyter"] = _normalize_jupyter(data)
+            plugins["jupyter"] = _normalize_jupyter(
+                data, root=config["root_dir"]
+            )
         else:
             if name in plugins:
                 # Independent options cannot be retained by singleton shims.

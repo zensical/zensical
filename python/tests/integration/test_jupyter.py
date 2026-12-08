@@ -22,7 +22,7 @@ from yaml import safe_dump
 
 import zensical
 from zensical.compat import jupyter
-from zensical.config import _normalize_jupyter
+from zensical.config import ConfigurationError, _normalize_jupyter
 
 if TYPE_CHECKING:
     from bs4 import Tag
@@ -911,6 +911,132 @@ def test_custom_cache_hits_and_evicts_stale_entries(
     _build(tmp_path, options, clean=False)
     assert not first.exists()
     assert len(list(cache.glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("extension", ["ipynb", "py", "md"])
+def test_custom_notebook_templates(
+    tmp_path: Path,
+    processor: str,
+    absolute: bool,
+    extension: str,
+) -> None:
+    # A same-named custom template extends the bundled template. Its local
+    # includes and assets must be resolved from its own directory.
+    notebook = _notebook(saved_output=True)
+    notebook["cells"][0]["source"].insert(0, "---\ntitle: Template page\n---\n")
+    config, settings = _site_markdown_project(
+        tmp_path, notebook, f"demo.{extension}"
+    )
+    overrides = tmp_path / "overrides"
+    parts = overrides / "parts"
+    parts.mkdir(parents=True)
+    template = overrides / "notebook.html.j2"
+    template.write_text(
+        '{% extends "mkdocs_html/notebook.html.j2" %}\n'
+        "{% block header %}{{ super() }}"
+        '{{ resources.include_css("custom.css") }}{% endblock %}\n'
+        '{% block output_group %}<details id="custom-output">'
+        '{% include "parts/summary.html.j2" %}'
+        "{{ super() }}</details>{% endblock %}\n",
+        encoding="utf-8",
+    )
+    summary = parts / "summary.html.j2"
+    summary.write_text("<summary>FIRST summary</summary>", encoding="utf-8")
+    style = overrides / "custom.css"
+    style.write_text(".custom-output { color: #abc123; }", encoding="utf-8")
+    custom_path = template if absolute else template.relative_to(tmp_path)
+    options = settings["plugins"]["mkdocs-jupyter"]
+    options.update(
+        custom_template=str(custom_path),
+        markdown_cell_processor=processor,
+        no_prompt=True,
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    destination = tmp_path / "site/demo/index.html"
+    html = destination.read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    heading = page.select_one(".jupyter-wrapper h1")
+    assert heading is not None
+    assert heading.get_text(strip=True).startswith("Notebook title")
+    assert page.title is not None
+    assert page.title.get_text() == "Template page - Notebook Markdown"
+    assert page.select_one('.md-nav--secondary a[href="#section"]') is not None
+    assert page.select_one(".jp-InputPrompt, .jp-OutputPrompt") is None
+    assert "#abc123" in html
+    assert page.select_one(".jp-CodeCell") is not None
+    if extension == "ipynb":
+        assert "FIRST summary" in html
+        output = page.select_one("#custom-output .jp-OutputArea-output")
+        assert output is not None
+        assert output.get_text(strip=True) == "2"
+    assert not list((tmp_path / "cache").glob("*.json"))
+
+    # Edits to the template, an include, and a local asset must be reflected
+    # without any notebook or configuration changes, even with cache enabled.
+    template.write_text(
+        template.read_text("utf-8").replace("custom-output", "updated-output"),
+        encoding="utf-8",
+    )
+    summary.write_text("<summary>SECOND summary</summary>", encoding="utf-8")
+    style.write_text(".custom-output { color: #def456; }", encoding="utf-8")
+
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    updated = destination.read_text("utf-8")
+    assert "#def456" in updated
+    assert "#abc123" not in updated
+    if extension == "ipynb":
+        assert 'id="updated-output"' in updated
+        assert "SECOND summary" in updated
+        assert "FIRST summary" not in updated
+    assert not list((tmp_path / "cache").glob("*.json"))
+
+
+@pytest.mark.parametrize("name", ["missing.html.j2", "directory"])
+def test_invalid_notebook_template_path(tmp_path: Path, name: str) -> None:
+    (tmp_path / "directory").mkdir()
+
+    with pytest.raises(ConfigurationError, match="must be a file"):
+        _normalize_jupyter({"custom_template": name}, root=str(tmp_path))
+
+
+def test_custom_templates_rerun_notebooks(tmp_path: Path) -> None:
+    # Conversion caching is bypassed with custom templates, so changes to a
+    # notebook's external input must be read by execution on the next build.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][1]["source"] = [
+        "from pathlib import Path\nprint(Path('data.txt').read_text())"
+    ]
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, notebook)
+    data = tmp_path / "data.txt"
+    data.write_text("FIRST", encoding="utf-8")
+    template = tmp_path / "custom.html.j2"
+    template.write_text(
+        '{% extends "mkdocs_html/notebook.html.j2" %}', encoding="utf-8"
+    )
+    settings = _normalize_jupyter(
+        {
+            "execute": True,
+            "allow_errors": False,
+            "custom_template": str(template),
+            "cache_dir": str(tmp_path / "cache"),
+        }
+    )
+
+    initial = jupyter.render(str(source), json.dumps(settings))
+    data.write_text("SECOND", encoding="utf-8")
+    rebuilt = jupyter.render(str(source), json.dumps(settings))
+
+    assert "FIRST" in initial["content"]
+    assert "SECOND" in rebuilt["content"]
+    assert "FIRST" not in rebuilt["content"]
+    assert not list((tmp_path / "cache").glob("*.json"))
 
 
 @pytest.mark.parametrize("directory_urls", [True, False])

@@ -82,7 +82,9 @@ def render(
     execute = _execute(path, settings)
     cache_path = None
     converted: dict[str, Any] | None = None
-    if settings["cache"]:
+    # Templates can include arbitrary local files, so cached conversion is
+    # bypassed when a custom template is configured.
+    if settings["cache"] and not settings["custom_template"]:
         cache_path = _cache_path(
             settings["cache_dir"], _cache_key(path, settings, execute)
         )
@@ -118,7 +120,7 @@ def render(
 def finalize(docs_root: str, options: str) -> None:
     """Remove cache entries not used by the current complete build."""
     settings = json.loads(options)
-    if not settings["cache"]:
+    if not settings["cache"] or settings["custom_template"]:
         return
     cache_dir = Path(settings["cache_dir"])
     if not cache_dir.is_dir():

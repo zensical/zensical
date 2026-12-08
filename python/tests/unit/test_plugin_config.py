@@ -132,6 +132,33 @@ def test_invalid_notebook_mathjax_version(version: Any) -> None:
         )
 
 
+@pytest.mark.parametrize("template", [False, 1, [], {}])
+def test_invalid_notebook_custom_template(template: Any) -> None:
+    with pytest.raises(ConfigurationError, match="custom_template"):
+        _convert_plugins(
+            {
+                "mkdocs-jupyter": {
+                    "enabled": False,
+                    "custom_template": template,
+                }
+            }
+        )
+
+
+@pytest.mark.parametrize("template", [None, ""])
+def test_notebook_custom_template_can_be_unset(template: Any) -> None:
+    plugins = _convert_plugins(
+        {
+            "mkdocs-jupyter": {
+                "enabled": False,
+                "custom_template": template,
+            }
+        }
+    )
+
+    assert not plugins["jupyter"]["config"]["custom_template"]
+
+
 def test_normalizes_defaults_and_complex_options() -> None:
     plugins = _convert_plugins(
         {

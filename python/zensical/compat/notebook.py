@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import jupytext
 import mistune
 from bs4 import BeautifulSoup
-from jinja2 import pass_context
+from jinja2 import FileSystemLoader, PrefixLoader, pass_context
 from markdown import Extension
 from markdown.extensions.toc import nest_toc_tokens, slugify, unique
 from markdown.preprocessors import Preprocessor
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from xml.etree.ElementTree import Element
 
+    from jinja2.loaders import BaseLoader
     from jinja2.runtime import Context
     from markdown import Markdown
     from markdown.extensions.toc import _FlatTocToken
@@ -328,11 +329,25 @@ def render(
     mathjax_url = options["custom_mathjax_url"]
     if not mathjax_url:
         mathjax_url = _MATHJAX_URLS[options["mathjax_version"]]
+    template_file = "notebook.html.j2"
+    loaders: list[BaseLoader] = []
+    if options["custom_template"]:
+        custom = Path(options["custom_template"])
+        template_file = custom.name
+        # Local includes and assets are resolved first. The namespaced parent
+        # remains available even when the custom file is named notebook.html.j2.
+        loaders.extend(
+            (
+                FileSystemLoader(str(custom.parent)),
+                PrefixLoader({"mkdocs_html": FileSystemLoader(str(TEMPLATES))}),
+            )
+        )
     html = _NotebookExporter(
         config=app.config,
         template_name="lab",
-        template_file="notebook.html.j2",
+        template_file=template_file,
         extra_template_paths=[str(TEMPLATES)],
+        extra_loaders=loaders,
         filters={
             "highlight_code": _highlight(
                 language, options["highlight_extra_classes"]
