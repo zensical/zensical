@@ -2391,6 +2391,7 @@ def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
         "include_requirejs": False,
         "toc_depth": 6,
         "data_files": {},
+        "mathjax_version": 4,
         "custom_mathjax_url": "",
         "cache": True,
         "cache_dir": ".cache/mkdocs-jupyter",
@@ -2442,6 +2443,11 @@ def _normalize_jupyter(value: dict[str, Any]) -> dict[str, Any]:
     if value["markdown_cell_processor"] not in ("jupyter", "mkdocs"):
         raise ConfigurationError(
             "mkdocs-jupyter markdown_cell_processor must be jupyter or mkdocs"
+        )
+    version = value["mathjax_version"]
+    if type(version) is not int or version not in (2, 3, 4):
+        raise ConfigurationError(
+            "mkdocs-jupyter mathjax_version must be 2, 3 or 4"
         )
     if isinstance(value["toc_depth"], bool) or not isinstance(
         value["toc_depth"], int

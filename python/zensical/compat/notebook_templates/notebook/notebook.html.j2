@@ -11,7 +11,9 @@
     {{ jupyter_widgets(resources.jupyter_widgets_base_url, resources.html_manager_semver_range, resources.widget_renderer_url) }}
   {% endif %}
   {% if resources.zensical.markdown_cell_processor == "jupyter" %}
-    {{ mathjax(resources.mathjax_url) }}
+    {% if resources.zensical.mathjax_version == 2 %}
+      {{ mathjax(resources.mathjax_url) }}
+    {% endif %}
     {{ mermaid_js(resources.mermaid_js_url) }}
   {% endif %}
   {% endset %}
@@ -56,6 +58,16 @@
   {% endif %}
 {% endblock rawcell %}
 
+{% block data_latex scoped %}
+  {% if resources.zensical.mathjax_version == 2 %}
+    {{ super() }}
+  {% else %}
+<div class="jp-RenderedLatex jp-OutputArea-output {{ extra_class }}" data-mime-type="text/latex">
+{{ output.data['text/latex'] | latex_output }}
+</div>
+  {% endif %}
+{% endblock data_latex %}
+
 {% set cell_ids = namespace(next=0) %}
 {% block input %}
   {% set cell_ids.next = cell_ids.next + 1 %}
@@ -90,4 +102,7 @@
   {% endif %}
   {% endset %}
   {{ (fragment | protect_html) if resources.zensical.markdown_cell_processor == "mkdocs" else fragment }}
+  {% if resources.zensical.markdown_cell_processor == "jupyter" and resources.zensical.mathjax_version != 2 %}
+    {% include "notebook_mathjax.html.j2" %}
+  {% endif %}
 {% endblock footer %}

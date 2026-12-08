@@ -80,9 +80,14 @@ def _convert_plugins(value: Any) -> dict[str, dict[str, Any]]:
 @pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
 def test_notebook_markdown_processor_configuration(processor: str) -> None:
     # Both modes are accepted even when optional notebook support is disabled.
-    plugins = _convert_plugins({"mkdocs-jupyter": {
-        "enabled": False, "markdown_cell_processor": processor,
-    }})
+    plugins = _convert_plugins(
+        {
+            "mkdocs-jupyter": {
+                "enabled": False,
+                "markdown_cell_processor": processor,
+            }
+        }
+    )
 
     assert plugins["jupyter"]["config"]["markdown_cell_processor"] == processor
 
@@ -90,9 +95,41 @@ def test_notebook_markdown_processor_configuration(processor: str) -> None:
 @pytest.mark.parametrize("processor", [None, False, 1, "other"])
 def test_invalid_notebook_markdown_processor(processor: Any) -> None:
     with pytest.raises(ConfigurationError, match="markdown_cell_processor"):
-        _convert_plugins({"mkdocs-jupyter": {
-            "enabled": False, "markdown_cell_processor": processor,
-        }})
+        _convert_plugins(
+            {
+                "mkdocs-jupyter": {
+                    "enabled": False,
+                    "markdown_cell_processor": processor,
+                }
+            }
+        )
+
+
+@pytest.mark.parametrize("version", [2, 3, 4])
+def test_notebook_mathjax_version(version: int) -> None:
+    plugins = _convert_plugins(
+        {
+            "mkdocs-jupyter": {
+                "enabled": False,
+                "mathjax_version": version,
+            }
+        }
+    )
+
+    assert plugins["jupyter"]["config"]["mathjax_version"] == version
+
+
+@pytest.mark.parametrize("version", [None, False, True, 2.0, "3", 1, 5])
+def test_invalid_notebook_mathjax_version(version: Any) -> None:
+    with pytest.raises(ConfigurationError, match="mathjax_version"):
+        _convert_plugins(
+            {
+                "mkdocs-jupyter": {
+                    "enabled": False,
+                    "mathjax_version": version,
+                }
+            }
+        )
 
 
 def test_normalizes_defaults_and_complex_options() -> None:

@@ -69,8 +69,11 @@ def matches(path: str, options: str) -> bool:
 
 
 def render(
-    path: str, options: str, source: str | None = None,
-    url: str | None = None, metadata: str = "{}",
+    path: str,
+    options: str,
+    source: str | None = None,
+    url: str | None = None,
+    metadata: str = "{}",
 ) -> dict[str, Any]:
     """Return notebook HTML and page structure."""
     from zensical.compat import notebook  # noqa: PLC0415
@@ -157,11 +160,12 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "remove_tag_config",
         "highlight_extra_classes",
         "include_requirejs",
+        "mathjax_version",
         "custom_mathjax_url",
         "toc_depth",
         "markdown_cell_processor",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v4\0")
+    digest = hashlib.sha256(b"zensical-notebook-v5\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")

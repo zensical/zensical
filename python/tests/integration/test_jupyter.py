@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
 from base64 import b64encode
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 from urllib.parse import quote, urljoin
@@ -23,8 +25,6 @@ from zensical.compat import jupyter
 from zensical.config import _normalize_jupyter
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from bs4 import Tag
 
 pytest.importorskip("nbconvert")
@@ -144,13 +144,16 @@ def _site_markdown_project(
     settings = {
         "site_name": "Notebook Markdown",
         "markdown_extensions": [
-            "admonition", "attr_list",
+            "admonition",
+            "attr_list",
             {"toc": {"separator": "_", "permalink": False, "toc_depth": "2-6"}},
         ],
-        "plugins": {"mkdocs-jupyter": {
-            "markdown_cell_processor": "mkdocs",
-            "cache_dir": str(root / "cache"),
-        }},
+        "plugins": {
+            "mkdocs-jupyter": {
+                "markdown_cell_processor": "mkdocs",
+                "cache_dir": str(root / "cache"),
+            }
+        },
     }
     config = root / "mkdocs.yml"
     config.write_text(safe_dump(settings), encoding="utf-8")
@@ -169,10 +172,14 @@ def test_notebook_markdown_cell_processors(
         '# Site **title**\n\n!!! note "Site extension"\n    Notebook note.\n\n',
         "## Repeated heading\n\n[Across cells][later]\n",
     ]
-    notebook["cells"].append({
-        "cell_type": "markdown", "id": "later", "metadata": {},
-        "source": ["## Repeated heading\n\n[later]: target.md#there\n"],
-    })
+    notebook["cells"].append(
+        {
+            "cell_type": "markdown",
+            "id": "later",
+            "metadata": {},
+            "source": ["## Repeated heading\n\n[later]: target.md#there\n"],
+        }
+    )
     filename = f"demo.{extension}"
     config, settings = _site_markdown_project(tmp_path, notebook, filename)
     settings["plugins"]["mkdocs-jupyter"]["markdown_cell_processor"] = processor
@@ -194,7 +201,8 @@ def test_notebook_markdown_cell_processors(
         assert note is not None
         assert "Notebook note." in note.get_text()
         assert [_string_attribute(h, "id") for h in content.select("h2")] == [
-            "repeated_heading", "repeated_heading_1"
+            "repeated_heading",
+            "repeated_heading_1",
         ]
         links = {
             link.get_text(): _string_attribute(link, "href")
@@ -208,7 +216,8 @@ def test_notebook_markdown_cell_processors(
         assert content.select_one(".admonition") is None
         assert "!!! note" in content.get_text()
         assert [_string_attribute(h, "id") for h in content.select("h2")] == [
-            "repeated-heading", "repeated-heading_1"
+            "repeated-heading",
+            "repeated-heading_1",
         ]
     assert page.title is not None
     assert page.title.get_text() == "Site title - Notebook Markdown"
@@ -227,14 +236,19 @@ def test_site_markdown_refreshes_cached_notebooks(tmp_path: Path) -> None:
         "# {{ message }}\n\nValue: {{ message }}\nLine two\n"
     ]
     notebook["cells"][1]["source"] = ["print('{{ message }}')"]
-    notebook["cells"][1]["outputs"] = [{
-        "output_type": "display_data", "metadata": {},
-        "data": {"text/html": (
-            '<div id="rich-output">'
-            '<h2 id="output-heading">{{ message }}</h2>'
-            '<p>**literal output**</p></div>'
-        )},
-    }]
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {
+                "text/html": (
+                    '<div id="rich-output">'
+                    '<h2 id="output-heading">{{ message }}</h2>'
+                    "<p>**literal output**</p></div>"
+                )
+            },
+        }
+    ]
     config, settings = _site_markdown_project(tmp_path, notebook)
     settings["plugins"]["macros"] = {}
     settings["extra"] = {"message": "FIRST"}
@@ -276,18 +290,28 @@ def test_site_markdown_refreshes_cached_notebooks(tmp_path: Path) -> None:
 def test_site_markdown_supports_mkdocstrings(tmp_path: Path) -> None:
     notebook = _notebook(saved_output=True)
     notebook["cells"][0]["source"] = ["# Notebook\n\n[Target][sample.Target]\n"]
-    notebook["cells"].append({
-        "cell_type": "markdown", "id": "api", "metadata": {},
-        "source": ["::: sample.Target\n"],
-    })
+    notebook["cells"].append(
+        {
+            "cell_type": "markdown",
+            "id": "api",
+            "metadata": {},
+            "source": ["::: sample.Target\n"],
+        }
+    )
     config, settings = _site_markdown_project(tmp_path, notebook)
     (tmp_path / "sample.py").write_text(
         'class Target:\n    """First documentation."""\n', encoding="utf-8"
     )
     settings["plugins"]["mkdocstrings"] = {
-        "handlers": {"python": {"paths": ["."], "options": {
-            "show_root_heading": True, "show_source": False,
-        }}},
+        "handlers": {
+            "python": {
+                "paths": ["."],
+                "options": {
+                    "show_root_heading": True,
+                    "show_source": False,
+                },
+            }
+        },
     }
     config.write_text(safe_dump(settings), encoding="utf-8")
     zensical.build(str(config), {"clean": True, "strict": True})
@@ -922,13 +946,18 @@ def test_notebook_links_follow_admitted_page_routes(
             "[External](https://example.org/)\n\n[Root](/global.png)\n"
         )
     ]
-    notebook["cells"][1]["outputs"] = [{
-        "output_type": "display_data", "metadata": {},
-        "data": {"text/html": (
-            '<a href="../other.ipynb#notebook-title">Output link</a>'
-            '<img src="image.png" alt="Output image">'
-        )},
-    }]
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {
+                "text/html": (
+                    '<a href="../other.ipynb#notebook-title">Output link</a>'
+                    '<img src="image.png" alt="Output image">'
+                )
+            },
+        }
+    ]
     (guide / filename).write_text(json.dumps(notebook), encoding="utf-8")
     config = tmp_path / "mkdocs.yml"
     config.write_text(
@@ -1058,9 +1087,12 @@ def test_notebook_toc_matches_rendered_headings(
         assert _string_attribute(anchor, "href") == f"#{heading['id']}"
 
 
-@pytest.mark.parametrize("custom_url", ["", "https://example.test/mathjax.js"])
-def test_notebook_loads_mathjax(tmp_path: Path, custom_url: str) -> None:
-    # An empty custom URL must retain nbconvert's default MathJax loader.
+@pytest.mark.parametrize("version", [2, 3, 4])
+@pytest.mark.parametrize("custom_url", ["", "/assets/mathjax.js?x=1&y=2"])
+def test_notebook_loads_mathjax(
+    tmp_path: Path, custom_url: str, version: int
+) -> None:
+    # Each major version must be loaded from its default or configured URL.
     source = tmp_path / "demo.ipynb"
     source.write_text(
         json.dumps(_notebook(saved_output=True)), encoding="utf-8"
@@ -1068,6 +1100,7 @@ def test_notebook_loads_mathjax(tmp_path: Path, custom_url: str) -> None:
     settings = _normalize_jupyter(
         {
             "cache": False,
+            "mathjax_version": version,
             "custom_mathjax_url": custom_url,
         }
     )
@@ -1075,15 +1108,132 @@ def test_notebook_loads_mathjax(tmp_path: Path, custom_url: str) -> None:
     rendered = jupyter.render(str(source), json.dumps(settings))
 
     page = BeautifulSoup(rendered["content"], "html.parser")
-    scripts = [
-        _string_attribute(script, "src")
-        for script in page.select("script[src]")
-    ]
-    assert all(scripts)
-    if custom_url:
-        assert custom_url in scripts
+    if version == 2:
+        script = page.select_one("script[src]")
+        url = _string_attribute(script, "src")
+        assert url == custom_url if custom_url else "2.7.7" in url
+        assert "MathJax.Hub.Config" in rendered["content"]
     else:
-        assert any("mathjax" in url.lower() for url in scripts)
+        script = page.select_one("script[data-zensical-mathjax]")
+        url = _string_attribute(script, "data-mathjax-url")
+        expected = "3.2.2/es5/" if version == 3 else "4.1.3/"
+        assert url == custom_url if custom_url else expected in url
+        assert "MathJax.Hub.Config" not in rendered["content"]
+
+
+@pytest.mark.parametrize("version", [2, 3, 4])
+def test_notebook_math_regions(tmp_path: Path, version: int) -> None:
+    # Inline math, display math, AMS environments, and LaTeX outputs must be
+    # recognized even when a site's MathJax runtime ignores ordinary HTML.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = [
+        "# Math\n\nInline $x < y$.\n\n$$x^2$$\n\n",
+        r"\begin{align}x &= y\label{eq:x}\end{align}",
+        "\n\n`$literal$`\n",
+    ]
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {"text/latex": r"$\frac{a}{b} < 1$"},
+        }
+    ]
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, notebook)
+    settings = _normalize_jupyter({"cache": False, "mathjax_version": version})
+
+    rendered = jupyter.render(str(source), json.dumps(settings))
+
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    regions = page.select(".arithmatex")
+    if version == 2:
+        assert regions == []
+        assert "$x < y$" in page.get_text()
+    else:
+        assert [region.get_text() for region in regions] == [
+            r"\(x < y\)",
+            r"\[x^2\]",
+            r"\begin{align}x &= y\label{eq:x}\end{align}",
+            r"\(\frac{a}{b} < 1\)",
+        ]
+    assert "&lt;" in rendered["content"]
+    code = page.select_one(".jp-MarkdownCell code")
+    assert code is not None
+    assert code.get_text() == "$literal$"
+
+
+def test_mathjax_changes_invalidate_notebook_cache(tmp_path: Path) -> None:
+    # Unchanged notebook bytes must not conceal a changed MathJax setting.
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, _notebook(saved_output=False))
+    settings = _normalize_jupyter({"cache_dir": str(tmp_path / "cache")})
+    initial = jupyter.render(str(source), json.dumps(settings))["content"]
+
+    settings["mathjax_version"] = 3
+    changed = jupyter.render(str(source), json.dumps(settings))["content"]
+
+    settings["custom_mathjax_url"] = "/local/tex-chtml.js"
+    custom = jupyter.render(str(source), json.dumps(settings))["content"]
+
+    assert "mathjax@4.1.3/" in initial
+    assert "mathjax@3.2.2/es5/" in changed
+    assert "/local/tex-chtml.js" in custom
+
+
+def test_notebook_mathjax_runtime(tmp_path: Path) -> None:
+    # Startup, site-owned runtimes, and navigation are exercised in JavaScript.
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the MathJax loader")
+    source = tmp_path / "demo.ipynb"
+    _write_notebook(source, _notebook(saved_output=False))
+    settings = _normalize_jupyter({"cache": False})
+    rendered = jupyter.render(str(source), json.dumps(settings))
+    page = BeautifulSoup(rendered["content"], "html.parser")
+    script = page.select_one("script[data-zensical-mathjax]")
+    assert script is not None
+    harness = Path(__file__).with_name("notebook_mathjax.cjs")
+
+    subprocess.run(  # noqa: S603
+        [node, harness],
+        input=script.get_text(),
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_site_markdown_math_uses_site_configuration(tmp_path: Path) -> None:
+    # Markdown math is handled by the site extension. LaTeX outputs must use
+    # compatible regions without introducing another MathJax loader.
+    notebook = _notebook(saved_output=False)
+    notebook["cells"][0]["source"] = ["# Math\n\nInline $x$.\n\n$$y$$\n"]
+    notebook["cells"][1]["outputs"] = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {"text/latex": r"$$\frac{a}{b}$$"},
+        }
+    ]
+    config, settings = _site_markdown_project(tmp_path, notebook)
+    settings["markdown_extensions"].append(
+        {
+            "pymdownx.arithmatex": {"generic": True},
+        }
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    assert [region.get_text() for region in page.select(".arithmatex")] == [
+        r"\(x\)",
+        r"\[y\]",
+        r"\[\frac{a}{b}\]",
+    ]
+    assert page.select_one("script[data-zensical-mathjax]") is None
+    assert "MathJax.Hub.Config" not in html
 
 
 def test_identical_notebooks_execute_with_their_own_data(

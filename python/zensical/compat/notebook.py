@@ -44,6 +44,11 @@ if TYPE_CHECKING:
 
 
 TEMPLATES = Path(__file__).parent / "notebook_templates" / "notebook"
+_MATHJAX_URLS = {
+    2: "https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.7/latest.js?config=TeX-AMS_CHTML-full,Safe",
+    3: "https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js",
+    4: "https://cdn.jsdelivr.net/npm/mathjax@4.1.3/tex-mml-chtml.js",
+}
 _NOTEBOOK_HTML = re.compile(r"<!--zensical:notebook-html:([A-Za-z0-9+/=]+)-->")
 
 
@@ -126,14 +131,18 @@ def render_markdown(
 
     extension = _NotebookExtension()
     rendered = render_site(
-        content, source, url, metadata,
+        content,
+        source,
+        url,
+        metadata,
         extra_extensions=("md_in_html", extension),
     )
 
     def limit_depth(sections: list[dict]) -> list[dict]:
         return [
             {**section, "children": limit_depth(section["children"])}
-            for section in sections if section["level"] <= toc_depth
+            for section in sections
+            if section["level"] <= toc_depth
         ]
 
     rendered["title"] = extension.title
@@ -161,9 +170,10 @@ class _NotebookExporter(HTMLExporter):
 class _NotebookMarkdown(IPythonRenderer):
     """Render notebook headings and collect matching TOC entries."""
 
-    def __init__(self, toc_depth: int) -> None:
+    def __init__(self, toc_depth: int, mathjax_version: int) -> None:
         super().__init__(escape=False)
         self.toc_depth = toc_depth
+        self.modern_math = mathjax_version in (3, 4)
         self.ids: set[str] = set()
         self.toc_tokens: list[_FlatTocToken] = []
 
@@ -183,6 +193,37 @@ class _NotebookMarkdown(IPythonRenderer):
             f'<a class="anchor-link headerlink" href="#{target}">'
             f"{self.anchor_link_text}</a></h{level}>\n"
         )
+
+    def inline_math(self, body: str) -> str:
+        """Render inline math with delimiters recognized by site runtimes."""
+        if not self.modern_math:
+            return super().inline_math(body)
+        return f'<span class="arithmatex">\\({self.escape_html(body)}\\)</span>'
+
+    def block_math(self, body: str) -> str:
+        """Render display math in an explicit math region."""
+        if not self.modern_math:
+            return super().block_math(body)
+        return f'<div class="arithmatex">\\[{self.escape_html(body)}\\]</div>'
+
+    def latex_environment(self, name: str, body: str) -> str:
+        """Keep AMS environments available to site-owned math processors."""
+        content = super().latex_environment(name, body)
+        if not self.modern_math:
+            return content
+        return f'<div class="arithmatex">{content}</div>'
+
+
+def _latex_output(source: str) -> str:
+    """Normalize LaTeX output delimiters for modern MathJax configurations."""
+    source = source.strip()
+    if source.startswith("$$") and source.endswith("$$"):
+        source = f"\\[{source[2:-2]}\\]"
+    elif source.startswith("$") and source.endswith("$"):
+        source = f"\\({source[1:-1]}\\)"
+    elif not source.startswith((r"\(", r"\[", r"\begin{")):
+        source = f"\\[{source}\\]"
+    return f'<div class="arithmatex">{mistune.escape(source)}</div>'
 
 
 def _highlight(kernel_language: str, classes: str) -> Callable[..., str]:
@@ -272,7 +313,10 @@ def render(
     source, language = _source(Path(path))
     app = _app(options, execute)
     # One renderer is shared across cells so heading IDs remain unique.
-    renderer = _NotebookMarkdown(options["toc_depth"])
+    renderer = _NotebookMarkdown(
+        toc_depth=options["toc_depth"],
+        mathjax_version=options["mathjax_version"],
+    )
     markdown_parser = MarkdownWithMath(renderer=renderer)
 
     @pass_context
@@ -281,9 +325,9 @@ def render(
         renderer.attachments = context.get("cell", {}).get("attachments", {})
         return markdown_parser.render(source)
 
-    exporter_options = {}
-    if options["custom_mathjax_url"]:
-        exporter_options["mathjax_url"] = options["custom_mathjax_url"]
+    mathjax_url = options["custom_mathjax_url"]
+    if not mathjax_url:
+        mathjax_url = _MATHJAX_URLS[options["mathjax_version"]]
     html = _NotebookExporter(
         config=app.config,
         template_name="lab",
@@ -295,12 +339,13 @@ def render(
             ),
             "markdown2html": markdown_html,
             "protect_html": _protect_html,
+            "latex_output": _latex_output,
             "clean_html": lambda value: (
                 value.decode() if isinstance(value, bytes) else str(value)
             ),
         },
         theme=options["theme"],
-        **exporter_options,
+        mathjax_url=mathjax_url,
     )
     content = _export(
         html,
@@ -311,6 +356,7 @@ def render(
                 "include_requirejs": options["include_requirejs"],
                 "source": path,
                 "markdown_cell_processor": options["markdown_cell_processor"],
+                "mathjax_version": options["mathjax_version"],
             },
         },
     )
