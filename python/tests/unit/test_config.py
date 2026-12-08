@@ -261,6 +261,68 @@ def test_nested_mkdocs_link_settings_override_shorthand(tmp_path: Path) -> None:
     assert config["validation"]["absolute_links_relative_to_docs"] is False
 
 
+def test_nav_paths_are_preserved_for_page_lookup(tmp_path: Path) -> None:
+    # Original paths are retained until navigation pages are resolved.
+    nav = [
+        {"Home": "./index.md"},
+        "./about.md",
+        {
+            "Examples": [
+                {"Basic": "./examples/./basic.md"},
+                {"Back": "examples/../index.md"},
+                {"Outside": "../outside.md"},
+            ]
+        },
+        {"Site": "https://example.com/./page.md"},
+        {"Absolute": "/./page.md"},
+    ]
+    config_file = _write_mkdocs_config(tmp_path, _minimal_yaml(nav=nav))
+
+    config = parse_config(str(config_file))
+
+    home, about, examples, site, absolute = config["nav"]
+    assert home["url"] == "./index.md"
+    assert home["is_index"] is True
+    assert about["url"] == "./about.md"
+    assert [child["url"] for child in examples["children"]] == [
+        "./examples/./basic.md",
+        "examples/../index.md",
+        "../outside.md",
+    ]
+    assert examples["children"][1]["is_index"] is True
+    assert site["url"] == "https://example.com/./page.md"
+    assert absolute["url"] == "/./page.md"
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "./guide/../page.md?lang=en",
+        "./guide/../page.md#section",
+        "./guide/../page.md?file=examples/../guide.md#examples/../section.md",
+        "viewer.html?file=examples/../guide.md",
+        "index.html#examples/../guide.md",
+        "?file=examples/../guide.md",
+        "#examples/../guide.md",
+        "https://example.com/./page.md?lang=en#section",
+        "//example.com/./page.md?lang=en#section",
+        "/./page.md?lang=en#section",
+    ],
+)
+def test_nav_queries_and_fragments_are_preserved_for_page_lookup(
+    tmp_path: Path, named: bool, path: str
+) -> None:
+    # Named and shorthand entries are supplied with URL components.
+    entry = {"Page": path} if named else path
+    config_file = _write_mkdocs_config(tmp_path, _minimal_yaml(nav=[entry]))
+
+    config = parse_config(str(config_file))
+
+    # The complete URL is retained for page lookup and unresolved links.
+    assert config["nav"][0]["url"] == path
+
+
 def test_site_dir_cant_be_empty(tmp_path: Path) -> None:
     config_file = _write_toml_config(tmp_path, site_dir="")
     with pytest.raises(ConfigurationError, match="empty"):

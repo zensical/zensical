@@ -30,6 +30,7 @@ use pyo3::types::{PyAny, PyAnyMethods};
 use pyo3::{Bound, FromPyObject, PyResult};
 use serde::Serialize;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
 use std::sync::Arc;
 
 use zrx::scheduler::Value;
@@ -120,7 +121,10 @@ impl Navigation {
         items: &'a [NavigationItem], source: &SourcePath,
     ) -> Option<&'a str> {
         Iter::new(items)
-            .find(|item| item.url.as_deref() == Some(source.as_str()))
+            .find(|item| {
+                item.url.as_deref().and_then(navigation_source).as_ref()
+                    == Some(source)
+            })
             .and_then(|item| item.title.as_deref())
     }
 
@@ -461,6 +465,16 @@ impl<'a> IntoIterator for &'a Navigation {
 // Functions
 // ----------------------------------------------------------------------------
 
+/// A source path is looked up like MkDocs' `PurePath(path).as_posix()`.
+///
+/// Single dots and repeated separators are ignored during lookup. Parent
+/// segments, queries, and fragments are not resolved, and the original URL is
+/// retained when no page is found.
+fn navigation_source(url: &str) -> Option<SourcePath> {
+    let path = Path::new(url);
+    SourcePath::from_path(path.strip_prefix(".").unwrap_or(path)).ok()
+}
+
 /// Attaches page facts while preserving first-occurrence title provenance.
 fn resolve_items(
     items: &mut [NavigationItem], pages: &HashMap<String, Page>,
@@ -471,7 +485,8 @@ fn resolve_items(
         // Here, we differ from MkDocs, in that navigation items can or cannot
         // have URLs, since we model sections and pages with the same data type.
         if let Some(url) = &item.url
-            && let Some(page) = pages.get(url)
+            && let Some(source) = navigation_source(url)
+            && let Some(page) = pages.get(source.as_str())
         {
             let source = page.source().clone();
             if seen.insert(source.clone())
@@ -484,7 +499,7 @@ fn resolve_items(
             }
 
             item.url = Some(page.url.clone());
-            item.canonical_url = page.canonical_url.clone();
+            item.canonical_url.clone_from(&page.canonical_url);
             item.is_index = is_index(page.source().file_name());
             if item.title.is_none() {
                 item.title = Some(page.title.clone());
