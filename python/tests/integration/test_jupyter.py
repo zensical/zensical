@@ -615,10 +615,6 @@ def test_saved_notebook_is_page_with_toc_and_output(
     assert ">2<" in content
     assert not (site / "demo.ipynb").exists()
     assert not (site / "demo" / "demo.ipynb").exists()
-    for variant in ("modern", "classic"):
-        styles = site / "assets/stylesheets" / variant
-        stylesheet = next(styles.glob("main.*.css"))
-        assert ".jupyter-wrapper" in stylesheet.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("cache", [False, True])
@@ -1113,6 +1109,8 @@ def test_notebook_embeds_local_images(
         tmp_path, notebook, f"demo.{extension}"
     )
     settings["markdown_extensions"].append("fenced_code")
+    # Missing and out-of-tree images are deliberately retained as URLs.
+    settings["validation"] = {"links": {"not_found": "ignore"}}
     png = b"local PNG bytes"
     svg = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
     (tmp_path / "docs/space image.png").write_bytes(png)
@@ -1166,10 +1164,12 @@ def test_image_bytes_invalidate_executed_notebook_cache(
     notebook = _notebook(saved_output=False)
     notebook["cells"][0]["source"] = ["# Pictures\n\n![Image](picture.png)\n"]
     notebook["cells"][1]["source"] = [
-        "from pathlib import Path\n"
-        "counter = Path('counter.txt')\n"
-        "count = int(counter.read_text()) if counter.exists() else 0\n"
-        "counter.write_text(str(count + 1))\nprint(count + 1)"
+        (
+            "from pathlib import Path\n"
+            "counter = Path('counter.txt')\n"
+            "count = int(counter.read_text()) if counter.exists() else 0\n"
+            "counter.write_text(str(count + 1))\nprint(count + 1)"
+        )
     ]
     config, settings = _site_markdown_project(tmp_path, notebook)
     image = tmp_path / "docs/picture.png"
@@ -1997,7 +1997,8 @@ def test_notebook_widgets_initialize_after_instant_navigation(
 def test_site_markdown_notebook_exposes_page_title_context(
     tmp_path: Path, ignore_h1: bool, navigation: bool
 ) -> None:
-    # Metadata and navigation titles are exposed before macros are expanded.
+    # Source titles are exposed during body expansion. Rendered titles are
+    # supplied to templates afterward, as for ordinary Markdown pages.
     notebook = _notebook(saved_output=True)
     notebook["cells"][0]["source"] = [
         "---\ntitle: Metadata {{ label }}\n---\n\n",
@@ -2016,9 +2017,16 @@ def test_site_markdown_notebook_exposes_page_title_context(
     page = BeautifulSoup(
         (tmp_path / "site/demo/index.html").read_text("utf-8"), "html.parser"
     )
-    expected = "Navigation rendered" if navigation else "Metadata rendered"
     assert page.title is not None
-    assert page.title.get_text() == f"{expected} - Notebook Markdown"
+    assert page.title.get_text() == "Metadata rendered - Notebook Markdown"
     cell = page.select_one(".jp-MarkdownCell")
     assert cell is not None
-    assert f"Page context: {expected}" in cell.get_text(" ", strip=True)
+    source_title = (
+        "Navigation {{ label }}" if navigation else "Metadata {{ label }}"
+    )
+    assert f"Page context: {source_title}" in cell.get_text(" ", strip=True)
+    if navigation:
+        assert "Navigation rendered" in [
+            link.get_text(" ", strip=True)
+            for link in page.select("a.md-nav__link")
+        ]

@@ -68,15 +68,22 @@ impl<'a> Links<'a> {
         source: &str, directory_urls: bool, from: &'a str, to: &'a str,
         absolute_links_relative_to_docs: bool,
     ) -> Self {
+        let filename = name(source);
+        let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
         Self {
             directory_urls,
             absolute_links_relative_to_docs,
-            prefix: directory_urls
-                && !matches!(name(source), "index.md" | "README.md"),
+            prefix: directory_urls && !matches!(stem, "index" | "README"),
             from,
             to,
             attribute: Attribute::Other,
         }
+    }
+
+    /// URLs are resolved from the source file without a page-route prefix.
+    pub fn with_source_relative_urls(mut self) -> Self {
+        self.prefix = false;
+        self
     }
 
     fn rewrite_url(&self, value: &str) -> Option<String> {
@@ -184,7 +191,7 @@ impl Visitor for Links<'_> {
             }
             CallbackEvent::AttributeName { name } => {
                 self.attribute = match *name {
-                    b"href" | b"src" => Attribute::Url,
+                    b"href" | b"src" | b"data-mathjax-url" => Attribute::Url,
                     b"srcset" => Attribute::Srcset,
                     _ => Attribute::Other,
                 };
@@ -552,5 +559,58 @@ mod tests {
                 r#"<a href="//example.org/page.md">External</a>"#,
             ),
         );
+    }
+
+    #[test]
+    fn notebook_index_sources_use_the_containing_directory() {
+        let source = r#"<a href="next.md">Next</a><img src="plot.svg">"#;
+        let expected = r#"<a href="next/">Next</a><img src="plot.svg">"#;
+        for name in [
+            "index.md",
+            "README.md",
+            "index.ipynb",
+            "README.ipynb",
+            "index.py",
+            "README.py",
+        ] {
+            let path = format!("guide/{name}");
+            let mut links = Links::new(&path, true, "guide/", "guide/", false);
+
+            let rendered = html::scan(source, &mut [&mut links]).unwrap();
+
+            assert_eq!(rendered, expected, "source: {path}");
+        }
+    }
+
+    #[test]
+    fn notebook_html_uses_source_relative_urls() {
+        let source = concat!(
+            r#"<a href="../index.md#intro">Home</a>"#,
+            r#"<img src="plot.svg">"#,
+            r#"<script data-mathjax-url="assets/mathjax.js?x=1&amp;y=2"></script>"#,
+        );
+        for (directory, route, parent) in
+            [(true, "guide/demo/", "../"), (false, "guide/demo.html", "")]
+        {
+            let mut links = Links::new(
+                "guide/demo.ipynb",
+                directory,
+                "guide/demo.ipynb",
+                route,
+                false,
+            )
+            .with_source_relative_urls();
+
+            let rendered = html::scan(source, &mut [&mut links]).unwrap();
+
+            let home = if directory {
+                "../../#intro"
+            } else {
+                "../index.html#intro"
+            };
+            assert_eq!(rendered, format!(
+                "<a href=\"{home}\">Home</a><img src=\"{parent}plot.svg\"><script data-mathjax-url=\"{parent}assets/mathjax.js?x=1&amp;y=2\"></script>",
+            ));
+        }
     }
 }

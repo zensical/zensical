@@ -70,7 +70,7 @@ def matches(path: str, options: str) -> bool:
     return True
 
 
-def render(
+def render(  # noqa: PLR0917
     path: str,
     options: str,
     source: str | None = None,

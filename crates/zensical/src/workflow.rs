@@ -28,6 +28,7 @@
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
 use std::str::FromStr;
@@ -899,7 +900,7 @@ fn read_documents(
             return Ok(None);
         }
         let source = id.location().parse::<SourcePath>()?;
-        if source.is_hidden() || api.is_control(&id.location()) {
+        if api.is_control(&id.location()) {
             return Ok(None);
         }
         let markdown = matcher.is_match(id).expect("invariant");
@@ -1106,18 +1107,17 @@ fn render_markdown(
     } else {
         PageRoute::from_source(config, document.source.clone())?.url
     };
-    let content = if notebook && !site_markdown {
-        html::rebase_urls(&markdown.content, &source_url, &route.url)
-    } else {
-        let mut links = Links::new(
-            document.source.as_str(),
-            config.project.use_directory_urls,
-            &source_url,
-            &route.url,
-            config.project.validation.absolute_links_relative_to_docs,
-        );
-        html::scan(&markdown.content, &mut [&mut links])
-    };
+    let mut links = Links::new(
+        document.source.as_str(),
+        config.project.use_directory_urls,
+        &source_url,
+        &route.url,
+        config.project.validation.absolute_links_relative_to_docs,
+    );
+    if notebook && !site_markdown {
+        links = links.with_source_relative_urls();
+    }
+    let content = html::scan(&markdown.content, &mut [&mut links]);
     if let Some(content) = content {
         markdown.replace_content(content);
     }

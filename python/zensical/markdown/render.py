@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from markdown import Extension
 
 
-def render(
+def render(  # noqa: PLR0917
     content: str,
     path: str,
     url: str,
