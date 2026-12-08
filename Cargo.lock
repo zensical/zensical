@@ -3544,7 +3544,7 @@ dependencies = [
 
 [[package]]
 name = "zensical"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ahash",
  "anyhow",
@@ -3617,7 +3617,7 @@ dependencies = [
 
 [[package]]
 name = "zensical-watch"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "ahash",
  "crossbeam",
