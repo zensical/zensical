@@ -2381,6 +2381,8 @@ def _normalize_jupyter(
         "execute_ignore": [],
         "markdown_cell_processor": "jupyter",
         "theme": "",
+        "dark_scheme": "slate",
+        "dark_selector": None,
         "kernel_name": "",
         "include_source": False,
         "ignore_h1_titles": False,
@@ -2436,6 +2438,7 @@ def _normalize_jupyter(
         value,
         (
             "theme",
+            "dark_scheme",
             "kernel_name",
             "highlight_extra_classes",
             "custom_mathjax_url",
@@ -2443,6 +2446,11 @@ def _normalize_jupyter(
             "markdown_cell_processor",
         ),
     )
+    selector = value["dark_selector"]
+    if selector is not None and not isinstance(selector, str):
+        raise ConfigurationError(
+            "mkdocs-jupyter dark_selector must be a string or null"
+        )
     template = value["custom_template"]
     if template is not None and not isinstance(template, str):
         raise ConfigurationError(

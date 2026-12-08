@@ -1039,6 +1039,53 @@ def test_custom_templates_rerun_notebooks(tmp_path: Path) -> None:
     assert not list((tmp_path / "cache").glob("*.json"))
 
 
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+@pytest.mark.parametrize("theme", ["", "light", "dark"])
+def test_notebook_dark_palette_options(
+    tmp_path: Path,
+    processor: str,
+    theme: str,
+) -> None:
+    # Theme detection settings must reach the UI intact, including CSS quotes
+    # and characters that require escaping in an HTML attribute.
+    config, settings = _site_markdown_project(
+        tmp_path, _notebook(saved_output=True)
+    )
+    selector = 'html[data-mode="dark"], .dark[data-label="A&B"]'
+    options = settings["plugins"]["mkdocs-jupyter"]
+    options.update(
+        markdown_cell_processor=processor,
+        theme=theme,
+        dark_scheme="midnight",
+        dark_selector=selector,
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    destination = tmp_path / "site/demo/index.html"
+    page = BeautifulSoup(destination.read_text("utf-8"), "html.parser")
+    wrapper = page.select_one(".jupyter-wrapper")
+    assert _string_attribute(wrapper, "data-jupyter-theme") == theme
+    assert _string_attribute(wrapper, "data-jupyter-dark-scheme") == "midnight"
+    assert _string_attribute(wrapper, "data-jupyter-dark-selector") == selector
+    assert _string_attribute(wrapper, "data-jp-theme-light") == (
+        "false" if theme == "dark" else "true"
+    )
+
+    # Reusing a conversion must not conceal changes to either detection option.
+    options.update(dark_scheme="night", dark_selector="body.night")
+    config.write_text(safe_dump(settings), encoding="utf-8")
+
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    updated = BeautifulSoup(destination.read_text("utf-8"), "html.parser")
+    wrapper = updated.select_one(".jupyter-wrapper")
+    assert _string_attribute(wrapper, "data-jupyter-dark-scheme") == "night"
+    selector = _string_attribute(wrapper, "data-jupyter-dark-selector")
+    assert selector == "body.night"
+
+
 @pytest.mark.parametrize("directory_urls", [True, False])
 @pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
 @pytest.mark.parametrize(

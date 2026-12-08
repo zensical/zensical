@@ -159,6 +159,30 @@ def test_notebook_custom_template_can_be_unset(template: Any) -> None:
     assert not plugins["jupyter"]["config"]["custom_template"]
 
 
+@pytest.mark.parametrize("option", ["dark_scheme", "dark_selector"])
+@pytest.mark.parametrize("value", [False, 1, [], {}])
+def test_invalid_notebook_dark_options(option: str, value: Any) -> None:
+    with pytest.raises(ConfigurationError, match=option):
+        _convert_plugins({"mkdocs-jupyter": {"enabled": False, option: value}})
+
+
+@pytest.mark.parametrize("selector", [None, "", ".dark", '[data-mode="dark"]'])
+def test_notebook_dark_options(selector: str | None) -> None:
+    plugins = _convert_plugins(
+        {
+            "mkdocs-jupyter": {
+                "enabled": False,
+                "dark_scheme": "midnight",
+                "dark_selector": selector,
+            }
+        }
+    )
+
+    settings = plugins["jupyter"]["config"]
+    assert settings["dark_scheme"] == "midnight"
+    assert settings["dark_selector"] == selector
+
+
 def test_normalizes_defaults_and_complex_options() -> None:
     plugins = _convert_plugins(
         {

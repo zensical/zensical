@@ -372,6 +372,8 @@ def render(
                 "source": path,
                 "markdown_cell_processor": options["markdown_cell_processor"],
                 "mathjax_version": options["mathjax_version"],
+                "dark_scheme": options["dark_scheme"],
+                "dark_selector": options["dark_selector"],
             },
         },
     )

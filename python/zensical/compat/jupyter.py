@@ -155,6 +155,8 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
     keys = (
         "kernel_name",
         "theme",
+        "dark_scheme",
+        "dark_selector",
         "allow_errors",
         "show_input",
         "no_input",
@@ -167,7 +169,7 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "toc_depth",
         "markdown_cell_processor",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v5\0")
+    digest = hashlib.sha256(b"zensical-notebook-v6\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")
