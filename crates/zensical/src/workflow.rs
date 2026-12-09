@@ -400,7 +400,7 @@ impl Main {
             .plugins
             .jupyter
             .as_ref()
-            .is_some_and(|plugin| plugin.is_enabled());
+            .is_some_and(JupyterPlugin::is_enabled);
         let rendered_page = if blogs.is_empty() && !notebooks {
             rendered_page
         } else {
@@ -563,7 +563,7 @@ fn apply_routed_links(
         .plugins
         .jupyter
         .as_ref()
-        .is_some_and(|plugin| plugin.is_enabled());
+        .is_some_and(JupyterPlugin::is_enabled);
     let relocations = routed.filter_map(move |descriptor: &PageDescriptor| {
         if !matches!(&descriptor.origin, PageOrigin::Source(_)) {
             return Ok(None);

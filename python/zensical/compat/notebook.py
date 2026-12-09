@@ -246,6 +246,7 @@ class _NotebookExtension(Extension):
                 for name in theme_attributes:
                     if name in before.attrs:
                         after.attrs[name] = before.attrs[name]
+
         # The unpredictable token cannot be forged from source Markdown.
         # Runtime scripts and already-sanitized rich output are restored last.
         def restore(match: re.Match[str]) -> str:

@@ -88,8 +88,11 @@ def test_sanitization_restores_in_document_order(tmp_path: Path) -> None:
     foreign = f'<div id="zensical-protected-{"b" * 32}-2"></div>'
     unknown = extension.placeholder(999)
     content = (
-        extension.placeholder(2) + extension.placeholder(10)
-        + extension.placeholder(2) + foreign + unknown
+        extension.placeholder(2)
+        + extension.placeholder(10)
+        + extension.placeholder(2)
+        + foreign
+        + unknown
         + '<script id="untrusted">unsafe()</script>'
     )
 
