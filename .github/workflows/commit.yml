@@ -54,14 +54,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           fetch-depth: 0
 
       - name: Set up mono
-        uses: zensical/mono@c6ece01fa0d0b2f46300e5998b1f07a5b77be616
+        uses: zensical/mono@d8908a8956feb286527586a30da07d1a2dd546da # v0.0.12
 
       - name: Get commit messages
         env:
