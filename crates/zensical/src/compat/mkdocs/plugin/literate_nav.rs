@@ -58,8 +58,10 @@ pub struct LiterateNav {
 pub struct Dependencies<'a> {
     /// Physical sources, including navigation control files.
     pub sources: &'a Stream<Id, Source>,
-    /// Rendered documentation pages.
+    /// Rendered documentation pages eligible for automatic navigation.
     pub pages: &'a Stream<Id, Page>,
+    /// All rendered pages available to explicit navigation references.
+    pub all_pages: &'a Stream<Id, Page>,
 }
 
 /// Immutable native plugin settings.
@@ -178,18 +180,32 @@ impl LiterateNav {
                 Some(Pages(Arc::new(pages.values().cloned().collect())))
             },
         );
+        let all_pages = dependencies.all_pages.reduce(
+            |pages: &dyn Collection<Key<Id>, Page>| {
+                Some(Pages(Arc::new(pages.values().cloned().collect())))
+            },
+        );
 
         let api = self.api.clone();
         let inclusion = self.inclusion.clone();
-        let navigation = pages.product(&documents).map(
-            move |pages: &Pages, docs: &Documents| {
+        let navigation = pages.product(&documents).product(&all_pages).map(
+            move |(pages, docs): &(Pages, Documents), all_pages: &Pages| {
                 let mut settings = settings.as_ref().clone();
                 settings.configured =
                     api.navigation(&settings.configured, &pages.0)?;
                 if settings.enabled {
-                    resolver::resolve(&settings, &docs.0, pages.0.as_ref())
+                    resolver::resolve(
+                        &settings,
+                        &docs.0,
+                        &pages.0,
+                        &all_pages.0,
+                    )
                 } else {
-                    let mut pages = pages.0.as_ref().clone();
+                    let mut pages = if settings.configured.is_empty() {
+                        pages.0.as_ref().clone()
+                    } else {
+                        all_pages.0.as_ref().clone()
+                    };
                     if settings.configured.is_empty() {
                         let mut included = Vec::new();
                         for page in pages {

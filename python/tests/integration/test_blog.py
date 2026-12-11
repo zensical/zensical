@@ -11,8 +11,10 @@ import json
 import subprocess
 import sys
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin
 
 import pytest
+from bs4 import BeautifulSoup
 
 import zensical
 from tests.integration.helpers import wait_for_serve
@@ -142,6 +144,103 @@ def test_posts_are_routed_from_dates_and_native_unicode_slugs(
     )
     assert not output.parent.joinpath("04", "draft", "index.html").exists()
     assert not (tmp_path / "site" / "blog" / "posts" / "hello").exists()
+
+
+@pytest.mark.parametrize("navigation", ["configured", "literate", "awesome"])
+@pytest.mark.parametrize("use_directory_urls", [False, True])
+def test_explicit_navigation_links_follow_published_post_routes(
+    tmp_path: Path, navigation: str, use_directory_urls: bool
+) -> None:
+    # Explicitly link one post while leaving another available only to the blog.
+    config = _project(tmp_path)
+    blog = tmp_path / "docs" / "blog"
+    source_link = "./posts/november.md"
+    blog.joinpath("index.md").write_text(
+        f"# Journal\n\n[Post in content]({source_link})\n", encoding="utf-8"
+    )
+    blog.joinpath("about.md").write_text("# About\n", encoding="utf-8")
+    _post(tmp_path, "november.md", "November post", "2026-11-30")
+    _post(tmp_path, "unlisted.md", "Unlisted post", "2026-11-29")
+
+    template = """\
+{% macro render(items) %}
+{% for item in items %}
+{% if item.url is not none %}
+<a href="{{ item.url | url }}"
+   data-page="{{ item.meta is not none }}">{{ item.title }}</a>
+{% endif %}
+{{ render(item.children) }}
+{% endfor %}
+{% endmacro %}
+<title>{{ page.title }}</title>
+<nav>{{ render(nav.items) }}</nav>
+<main>{{ page.content }}</main>
+"""
+    for name in ("main.html", "blog.html", "blog-post.html"):
+        (tmp_path / "overrides" / name).write_text(template, encoding="utf-8")
+
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '      post_url_format: "{date}/{file}"\n'
+            "      post_url_date_format: yyyy/MM\n"
+            "      pagination: false\n"
+        )
+        if navigation == "literate":
+            stream.write("  - literate-nav:\n      nav_file: nav.md\n")
+            blog.joinpath("nav.md").write_text(
+                "* [Blog index](index.md)\n"
+                f"* [Sidebar title]({source_link})\n"
+                "* *\n",
+                encoding="utf-8",
+            )
+        elif navigation == "awesome":
+            stream.write("  - awesome-nav\n")
+            blog.joinpath(".nav.yml").write_text(
+                "nav:\n"
+                "  - index.md\n"
+                "  - Sidebar title: posts/november.md\n"
+                "  - '*'\n",
+                encoding="utf-8",
+            )
+        stream.write(f"use_directory_urls: {str(use_directory_urls).lower()}\n")
+        if navigation == "configured":
+            stream.write(
+                "nav:\n"
+                "  - Home: index.md\n"
+                "  - Blog:\n"
+                "      - blog/index.md\n"
+                "      - Sidebar title: blog/posts/november.md\n"
+            )
+        elif navigation == "literate":
+            stream.write("nav:\n  - Home: index.md\n  - Blog: blog/\n")
+
+    zensical.build(str(config), {"clean": False, "strict": True})
+
+    # Sidebar and content links reach the same published post in both URL modes.
+    site = tmp_path / "site"
+    index_path = site / "blog" / "index.html"
+    index = BeautifulSoup(index_path.read_text("utf-8"), "html.parser")
+    nav = index.find("nav")
+    assert nav is not None
+    sidebar = nav.find("a", string="Sidebar title")
+    content = index.find("a", string="Post in content")
+    assert sidebar is not None
+    assert content is not None
+    suffix = "/" if use_directory_urls else ".html"
+    expected = f"2026/11/november{suffix}"
+    base_url = index_path.relative_to(site).as_posix()
+    assert urljoin(base_url, str(sidebar["href"])) == f"blog/{expected}"
+    assert urljoin(base_url, str(content["href"])) == f"blog/{expected}"
+    assert str(sidebar["data-page"]).lower() == "true"
+    assert "Unlisted post" not in nav.get_text()
+
+    # Resolving the post also supplies its explicit navigation title.
+    post_path = site / "blog" / expected
+    if use_directory_urls:
+        post_path /= "index.html"
+    post = BeautifulSoup(post_path.read_text("utf-8"), "html.parser")
+    assert post.title is not None
+    assert post.title.get_text() == "Sidebar title"
 
 
 @pytest.mark.parametrize(

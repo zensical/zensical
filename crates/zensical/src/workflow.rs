@@ -606,12 +606,14 @@ fn resolve_navigation(
         awesome_nav.setup(awesome_nav::Dependencies {
             sources,
             pages: navigation_pages,
+            all_pages,
         })
     } else {
         literate_nav::LiterateNav::new(config).setup(
             literate_nav::Dependencies {
                 sources,
                 pages: navigation_pages,
+                all_pages,
             },
         )
     };

@@ -70,8 +70,10 @@ pub struct AwesomeNav {
 pub struct Dependencies<'a> {
     /// Documentation sources, including `.nav.yml` control files.
     pub sources: &'a Stream<Id, Source>,
-    /// Rendered documentation pages.
+    /// Rendered documentation pages eligible for automatic navigation.
     pub pages: &'a Stream<Id, Page>,
+    /// All rendered pages available to explicit navigation references.
+    pub all_pages: &'a Stream<Id, Page>,
 }
 
 #[derive(Clone, Debug)]
@@ -185,10 +187,20 @@ impl AwesomeNav {
                 Some(Pages(Arc::new(pages.values().cloned().collect())))
             },
         );
-        let navigation = pages.product(&documents).map(
-            move |pages: &Pages, documents: &Documents| {
-                let (navigation, diagnostics) =
-                    resolver::resolve(&settings, &documents.0, &pages.0)?;
+        let all_pages = dependencies.all_pages.reduce(
+            |pages: &dyn Collection<Key<Id>, Page>| {
+                Some(Pages(Arc::new(pages.values().cloned().collect())))
+            },
+        );
+        let navigation = pages.product(&documents).product(&all_pages).map(
+            move |(pages, documents): &(Pages, Documents),
+                  all_pages: &Pages| {
+                let (navigation, diagnostics) = resolver::resolve(
+                    &settings,
+                    &documents.0,
+                    &pages.0,
+                    &all_pages.0,
+                )?;
                 report(&diagnostics, settings.strict)?;
                 Ok::<_, anyhow::Error>(navigation)
             },
