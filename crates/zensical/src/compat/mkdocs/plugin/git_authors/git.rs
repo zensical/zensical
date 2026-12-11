@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::super::git::{command, output};
+use super::super::git::{command, file_argument, output};
 
 /// Surviving source lines attributed to one identity.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,7 +71,7 @@ pub fn query(
         "-w",
     ]);
     if let Some(ignore) = ignore {
-        git.arg("--ignore-revs-file").arg(ignore);
+        git.arg("--ignore-revs-file").arg(file_argument(ignore));
     }
     let output = git
         .arg("--")

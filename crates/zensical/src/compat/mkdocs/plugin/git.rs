@@ -45,6 +45,32 @@ pub(super) fn command(root: &Path) -> Command {
     command
 }
 
+/// A filesystem path is converted for use as a Git file argument.
+pub(super) fn file_argument(path: &Path) -> PathBuf {
+    // Windows verbatim prefixes are rejected by Git's file validation.
+    // Canonical paths are retained internally for source/root comparisons.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let mut result = match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => {
+                    PathBuf::from(format!("{}:", char::from(drive)))
+                }
+                Prefix::VerbatimUNC(server, share) => {
+                    PathBuf::from(r"\\").join(server).join(share)
+                }
+                _ => return path.to_path_buf(),
+            };
+            result.push(components.as_path());
+            return result;
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Successful command output is returned; Git failures are reported with stderr.
 pub(super) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = command(root)
@@ -94,4 +120,26 @@ pub(super) fn git_path(root: &Path, name: &str) -> Result<PathBuf> {
 /// Shallow boundary bytes are retained for history cache invalidation.
 pub(super) fn shallow_boundaries(root: &Path) -> Result<Vec<u8>> {
     Ok(fs::read(git_path(root, "shallow")?).unwrap_or_default())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::file_argument;
+    use std::path::Path;
+
+    #[test]
+    fn converts_verbatim_file_arguments() {
+        // Drive and UNC paths are accepted without a verbatim prefix by Git.
+        for (input, expected) in [
+            (r"\\?\C:\docs\ignored.txt", r"C:\docs\ignored.txt"),
+            (
+                r"\\?\UNC\server\share\docs\ignored.txt",
+                r"\\server\share\docs\ignored.txt",
+            ),
+            (r"C:\docs\ignored.txt", r"C:\docs\ignored.txt"),
+            (r"docs\ignored.txt", r"docs\ignored.txt"),
+        ] {
+            assert_eq!(file_argument(Path::new(input)), Path::new(expected));
+        }
+    }
 }
