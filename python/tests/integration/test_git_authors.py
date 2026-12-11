@@ -270,34 +270,47 @@ def test_co_authors_and_mailmap(tmp_path: Path) -> None:
     assert info(html)["page_authors"][0]["name"] == "Renamed Alice"
 
 
-def test_ignore_commits_and_file_edits(tmp_path: Path) -> None:
-    docs = repository(tmp_path)
+@pytest.mark.parametrize("location", ["relative", "absolute", "outside"])
+def test_ignore_commits_and_file_edits(tmp_path: Path, location: str) -> None:
+    root = tmp_path / "project"
+    docs = repository(root)
     page = docs / "index.md"
     page.write_text(
         page.read_text(encoding="utf-8").replace("# Home", "# Revised"),
         encoding="utf-8",
     )
-    git(tmp_path, "add", "docs")
+    git(root, "add", "docs")
     git(
-        tmp_path,
+        root,
         "commit",
         "-qm",
         "Revise title",
         name="Carol",
         email="carol@example.org",
     )
-    ignored = git(tmp_path, "rev-parse", "HEAD")
-    (tmp_path / "ignored.txt").write_text(ignored + "\n", encoding="utf-8")
+    ignored = git(root, "rev-parse", "HEAD")
+    directory = tmp_path if location == "outside" else root
+    ignore_file = directory / "ignored.txt"
+    ignore_file.write_text(ignored + "\n", encoding="utf-8")
 
-    html = build(tmp_path, "      ignore_commits: ignored.txt\n")
+    # A Windows verbatim prefix is added internally for relative paths.
+    if location == "relative":
+        configured = "ignored.txt"
+    else:
+        configured = str(ignore_file.resolve())
+    options = f"      ignore_commits: '{configured}'\n"
+
+    html = build(root, options)
 
     assert [author["name"] for author in info(html)["page_authors"]] == [
         "Alice",
         "Bob",
     ]
 
-    (tmp_path / "ignored.txt").write_text("", encoding="utf-8")
-    html = build(tmp_path, "      ignore_commits: ignored.txt\n")
+    # Edits to the ignore file must be reflected without a clean rebuild.
+    ignore_file.write_text("", encoding="utf-8")
+
+    html = build(root, options)
 
     assert [author["name"] for author in info(html)["page_authors"]] == [
         "Alice",
