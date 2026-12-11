@@ -397,8 +397,8 @@ jobs:
 
       - name: Install package
         run: >-
-          uv pip install --python .venv/bin/python --no-index --no-deps
-          --find-links artifacts zensical
+          uv pip install --python .venv/bin/python --refresh-package zensical
+          --no-index --no-deps --find-links artifacts zensical
 
       - name: Install pngquant
         run: |

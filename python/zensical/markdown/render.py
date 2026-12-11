@@ -26,13 +26,16 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from markdown import Markdown
 
 from zensical.config import get_config
 from zensical.extensions.autorefs import set_autorefs_page
 from zensical.extensions.context import ContextExtension, Page
+
+if TYPE_CHECKING:
+    from markdown import Extension
 
 
 def render(  # noqa: PLR0917
@@ -42,6 +45,8 @@ def render(  # noqa: PLR0917
     metadata: str = "{}",
     title: str | None = None,
     navigation_title: str | None = None,
+    *,
+    extra_extensions: tuple[str | Extension, ...] = (),
 ) -> dict:
     """Render Markdown and return HTML.
 
@@ -86,7 +91,7 @@ def render(  # noqa: PLR0917
 
     # Initialize Markdown parser
     md = Markdown(
-        extensions=config["markdown_extensions"],
+        extensions=[*config["markdown_extensions"], *extra_extensions],
         extension_configs=config["mdx_configs"],
     )
 

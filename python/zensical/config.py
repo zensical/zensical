@@ -27,6 +27,7 @@ import fnmatch
 import functools
 import hashlib
 import importlib
+import json
 import os
 import pickle
 import re
@@ -167,6 +168,7 @@ _PLUGIN_UNSUPPORTED_OPTIONS = {
         "cache_dir",
         "recursive",
     ),
+    "mkdocs-jupyter": (),
     "literate-nav": (),
     "llmstxt": (),
     "macros": (),
@@ -2368,6 +2370,206 @@ def _normalize_privacy(value: dict[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
+def _validate_notebook_exporter_options(options: dict[str, Any]) -> None:
+    """Validate exporter traits without constructing a notebook pipeline."""
+    from nbconvert.exporters import HTMLExporter  # noqa: PLC0415
+    from traitlets import Bool, HasTraits, Int, TraitError  # noqa: PLC0415
+
+    managed = {
+        "template_name",
+        "template_file",
+        "template_extension",
+        "template_paths",
+        "extra_template_paths",
+        "extra_template_basedirs",
+        "filters",
+        "preprocessors",
+        "default_preprocessors",
+        "theme",
+        "mathjax_url",
+    }
+    traits = HTMLExporter.class_traits(config=True)
+    owner = HasTraits()
+    for name, value in options.items():
+        label = f"mkdocs-jupyter html_exporter_options.{name}"
+        if name in managed:
+            raise ConfigurationError(
+                f"{label} is managed by the notebook pipeline; "
+                "use the dedicated plugin settings"
+            )
+        if name not in traits:
+            raise ConfigurationError(f"unknown {label}")
+        trait = traits[name]
+        # Numeric coercions accepted by Bool and Int traits are not useful
+        # in configuration. Explicit values are required instead.
+        if isinstance(trait, Bool) and type(value) is not bool:
+            raise ConfigurationError(f"invalid {label}: expected a boolean")
+        if isinstance(trait, Int) and type(value) is not int:
+            raise ConfigurationError(f"invalid {label}: expected an integer")
+        try:
+            trait._validate(owner, value)
+        except TraitError as error:
+            raise ConfigurationError(f"invalid {label}: {error}") from error
+    try:
+        json.dumps(options, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise ConfigurationError(
+            "mkdocs-jupyter html_exporter_options must contain JSON values"
+        ) from error
+
+
+def _normalize_jupyter(
+    value: dict[str, Any], *, root: str = "."
+) -> dict[str, Any]:
+    """Normalize the mkdocs-jupyter options without importing the plugin."""
+    defaults: dict[str, Any] = {
+        "enabled": True,
+        "include": ["*.py", "*.ipynb", "*.md"],
+        "ignore": [],
+        "execute": False,
+        "execute_ignore": [],
+        "markdown_cell_processor": "jupyter",
+        "theme": "",
+        "dark_scheme": "slate",
+        "dark_selector": None,
+        "kernel_name": "",
+        "include_source": False,
+        "ignore_h1_titles": False,
+        "allow_errors": True,
+        "show_input": True,
+        "no_input": False,
+        "no_prompt": False,
+        "remove_tag_config": {},
+        "highlight_extra_classes": "",
+        "include_requirejs": False,
+        "toc_depth": 6,
+        "data_files": {},
+        "mathjax_version": 4,
+        "custom_mathjax_url": "",
+        "custom_template": None,
+        "html_exporter_options": {},
+        "cache": True,
+        "cache_dir": ".cache/mkdocs-jupyter",
+    }
+    _reject_unknown_options("mkdocs-jupyter", value, set(defaults))
+    value = {**defaults, **value}
+    exporter_options = value["html_exporter_options"]
+    if not isinstance(exporter_options, dict) or not all(
+        isinstance(name, str) for name in exporter_options
+    ):
+        raise ConfigurationError(
+            "mkdocs-jupyter html_exporter_options must map names to values"
+        )
+    for name in ("include", "ignore", "execute_ignore"):
+        if not isinstance(value[name], list) or not all(
+            isinstance(pattern, str) for pattern in value[name]
+        ):
+            raise ConfigurationError(
+                f"mkdocs-jupyter {name} must be a list of strings"
+            )
+    _validate_boolean_options(
+        "mkdocs-jupyter",
+        value,
+        (
+            "enabled",
+            "execute",
+            "include_source",
+            "ignore_h1_titles",
+            "allow_errors",
+            "show_input",
+            "no_input",
+            "no_prompt",
+            "include_requirejs",
+            "cache",
+        ),
+    )
+    if value["enabled"] and (
+        find_spec("nbconvert") is None or find_spec("jupytext") is None
+    ):
+        raise ConfigurationError(
+            "mkdocs-jupyter is enabled, but notebook support is not installed. "
+            "nbconvert and jupytext must be installed. "
+            "ipykernel is required to execute Python notebooks."
+        )
+    if exporter_options and find_spec("nbconvert") is not None:
+        _validate_notebook_exporter_options(exporter_options)
+    _validate_string_options(
+        "mkdocs-jupyter",
+        value,
+        (
+            "theme",
+            "dark_scheme",
+            "kernel_name",
+            "highlight_extra_classes",
+            "custom_mathjax_url",
+            "cache_dir",
+            "markdown_cell_processor",
+        ),
+    )
+    selector = value["dark_selector"]
+    if selector is not None and not isinstance(selector, str):
+        raise ConfigurationError(
+            "mkdocs-jupyter dark_selector must be a string or null"
+        )
+    template = value["custom_template"]
+    if template is not None and not isinstance(template, str):
+        raise ConfigurationError(
+            "mkdocs-jupyter custom_template must be a string or null"
+        )
+    if template:
+        path = (Path(root) / template).resolve()
+        if value["enabled"] and not path.is_file():
+            raise ConfigurationError(
+                f"mkdocs-jupyter custom_template must be a file: {path}"
+            )
+        value["custom_template"] = str(path)
+    if value["markdown_cell_processor"] not in ("jupyter", "mkdocs"):
+        raise ConfigurationError(
+            "mkdocs-jupyter markdown_cell_processor must be jupyter or mkdocs"
+        )
+    version = value["mathjax_version"]
+    if type(version) is not int or version not in (2, 3, 4):
+        raise ConfigurationError(
+            "mkdocs-jupyter mathjax_version must be 2, 3 or 4"
+        )
+    if isinstance(value["toc_depth"], bool) or not isinstance(
+        value["toc_depth"], int
+    ):
+        raise ConfigurationError("mkdocs-jupyter toc_depth must be an integer")
+    if not isinstance(value["remove_tag_config"], dict):
+        raise ConfigurationError(
+            "mkdocs-jupyter remove_tag_config must be a mapping"
+        )
+    tag_names = {
+        "remove_cell_tags",
+        "remove_all_outputs_tags",
+        "remove_single_output_tags",
+        "remove_input_tags",
+    }
+    tag_config = value["remove_tag_config"]
+    _reject_unknown_options(
+        "mkdocs-jupyter remove_tag_config", tag_config, tag_names
+    )
+    for name, tags in tag_config.items():
+        if not isinstance(tags, list) or not all(
+            isinstance(tag, str) for tag in tags
+        ):
+            raise ConfigurationError(
+                f"mkdocs-jupyter remove_tag_config {name} "
+                "must be a list of strings"
+            )
+    if not isinstance(value["data_files"], dict) or not all(
+        isinstance(path, str)
+        and isinstance(files, list)
+        and all(isinstance(file, str) for file in files)
+        for path, files in value["data_files"].items()
+    ):
+        raise ConfigurationError(
+            "mkdocs-jupyter data_files must map paths to lists of strings"
+        )
+    return value
+
+
 def _convert_plugins(value: Any, config: dict) -> dict:
     """Convert plugins configuration to something we can work with."""
     plugins: dict[str, Any] = {}
@@ -2413,6 +2615,10 @@ def _convert_plugins(value: Any, config: dict) -> dict:
             )
         elif name == "rss":
             rss.append({"name": name, "config": _normalize_rss(data)})
+        elif name == "mkdocs-jupyter":
+            plugins["jupyter"] = _normalize_jupyter(
+                data, root=config["root_dir"]
+            )
         else:
             if name in plugins:
                 # Independent options cannot be retained by singleton shims.

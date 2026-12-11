@@ -46,6 +46,18 @@ pub fn parse(
         .strip_prefix('\u{FEFF}')
         .map_or((source, offset), |source| (source, offset + 3));
     let documents = MarkedYaml::load_from_str(source)?;
+    if documents.is_empty() {
+        return Ok(Document {
+            path: path.clone(),
+            root: Node {
+                origin: Origin::Source(SourceSpan {
+                    source: path,
+                    range: offset..offset + source.len(),
+                }),
+                value: Value::Map(BTreeMap::new()),
+            },
+        });
+    }
     if documents.len() != 1 {
         bail!("metadata must contain exactly one YAML document")
     }
@@ -223,6 +235,16 @@ mod tests {
             panic!("source")
         };
         assert_eq!(&"title: Héllo\n"[span.range.clone()], "Héllo");
+    }
+
+    #[test]
+    fn empty_metadata_is_a_mapping() {
+        for source in ["", "\n", "# Metadata\n"] {
+            let document =
+                parse("page.md".parse().unwrap(), source, 0).unwrap();
+
+            assert!(document.values().is_empty());
+        }
     }
 
     #[test]

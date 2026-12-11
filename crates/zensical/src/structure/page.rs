@@ -675,8 +675,16 @@ fn destination(
 ) -> Result<SitePath, PathError> {
     let parent = source.parent();
     let name = source.file_name();
-    let is_index = matches!(name, "index.md" | "README.md");
-    let stem = if name == "README.md" {
+    let is_index = matches!(
+        name,
+        "index.md"
+            | "README.md"
+            | "index.ipynb"
+            | "README.ipynb"
+            | "index.py"
+            | "README.py"
+    );
+    let stem = if matches!(name, "README.md" | "README.ipynb" | "README.py") {
         "index"
     } else {
         source.file_stem()
@@ -802,9 +810,14 @@ mod tests {
             ("README.md", true, "index.html"),
             ("guide/README.md", true, "guide/index.html"),
             ("guide/index.md", true, "guide/index.html"),
+            ("index.ipynb", true, "index.html"),
+            ("guide/README.ipynb", true, "guide/index.html"),
+            ("guide/index.py", true, "guide/index.html"),
             ("guide/page.md", true, "guide/page/index.html"),
             ("myindex.md", true, "myindex/index.html"),
             ("guide/page.md", false, "guide/page.html"),
+            ("guide/page.ipynb", false, "guide/page.html"),
+            ("guide/README.py", false, "guide/index.html"),
             ("guide/README.md", false, "guide/index.html"),
             ("café/100%.md", true, "café/100%/index.html"),
         ];
