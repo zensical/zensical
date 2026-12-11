@@ -67,7 +67,7 @@ pub struct Admission {
 pub struct Prepared {
     /// Immutable metadata index for the admitted revision.
     pub index: Arc<Index>,
-    /// Descendant Markdown sources invalidated by metadata changes.
+    /// Descendant page sources invalidated by metadata changes.
     pub dependents: Vec<(Key<Id>, Source)>,
 }
 
@@ -128,7 +128,7 @@ impl Admission {
             && claims(&key[0].location(), &self.settings)
     }
 
-    /// Expands metadata changes into descendant Markdown insertions.
+    /// Expands metadata changes into descendant page insertions.
     fn dependents(
         &self, changes: &[Change<Id, Source>],
     ) -> Result<Vec<(Key<Id>, Source)>> {
@@ -147,7 +147,7 @@ impl Admission {
                 |parent| self.docs.join(&parent),
             );
             let mut paths = Vec::new();
-            collect_markdown(&directory, &mut paths)?;
+            collect_pages(&directory, &mut paths)?;
             for path in paths {
                 let relative = path.strip_prefix(self.docs.as_path())?;
                 let location = SourcePath::from_path(relative)?;
@@ -171,7 +171,7 @@ impl Admission {
 
         // A provider update for the page itself is authoritative. In
         // particular, the initial snapshot contains both metadata files and
-        // every Markdown page, so synthesized inserts must not admit each page
+        // every source page, so synthesized inserts must not admit each page
         // twice.
         for change in changes {
             dependents.remove(change_key(change));
@@ -191,18 +191,18 @@ fn change_key(change: &Change<Id, Source>) -> &Key<Id> {
     }
 }
 
-/// Collects descendant Markdown source paths below one metadata directory.
-fn collect_markdown(
-    directory: &Path, paths: &mut Vec<PathBuf>,
-) -> io::Result<()> {
+/// Collects descendant Markdown and notebook sources for metadata updates.
+fn collect_pages(directory: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
     let Ok(entries) = fs::read_dir(directory) else {
         return Ok(());
     };
     for entry in entries {
         let path = entry?.path();
         if path.is_dir() {
-            collect_markdown(&path, paths)?;
-        } else if path.extension().is_some_and(|extension| extension == "md") {
+            collect_pages(&path, paths)?;
+        } else if path.extension().is_some_and(|extension| {
+            matches!(extension.to_str(), Some("md" | "ipynb" | "py"))
+        }) {
             paths.push(path);
         }
     }
@@ -262,13 +262,16 @@ mod tests {
     }
 
     #[test]
-    fn selects_only_descendant_markdown() {
+    fn selects_only_descendant_pages() {
         let dir = tempdir().unwrap();
         let docs = dir.path();
         fs::create_dir_all(docs.join("guide/nested")).unwrap();
         fs::create_dir_all(docs.join("guidelines")).unwrap();
         fs::write(docs.join("guide/page.md"), "# Page").unwrap();
         fs::write(docs.join("guide/nested/page.md"), "# Nested").unwrap();
+        fs::write(docs.join("guide/notebook.ipynb"), "{}").unwrap();
+        fs::write(docs.join("guide/script.py"), "# %%\n").unwrap();
+        fs::write(docs.join("guide/image.png"), "asset").unwrap();
         fs::write(docs.join("guidelines/page.md"), "# Other").unwrap();
         let changes = vec![source_insert(
             "docs",
@@ -284,7 +287,15 @@ mod tests {
             .iter()
             .map(|(key, _)| key[0].location().into_owned())
             .collect::<Vec<_>>();
-        assert_eq!(locations, vec!["guide/nested/page.md", "guide/page.md"]);
+        assert_eq!(
+            locations,
+            vec![
+                "guide/nested/page.md",
+                "guide/notebook.ipynb",
+                "guide/page.md",
+                "guide/script.py",
+            ]
+        );
     }
 
     #[test]

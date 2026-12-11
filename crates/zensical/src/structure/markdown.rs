@@ -86,6 +86,15 @@ struct RenderedMarkdown {
 // ----------------------------------------------------------------------------
 
 impl Markdown {
+    /// Wraps HTML produced by a non-Markdown page renderer.
+    pub fn from_html(
+        content: String, toc: Vec<Section>, meta: BTreeMap<String, Dynamic>,
+    ) -> Self {
+        Self {
+            data: Arc::new(MarkdownData { meta, content, toc }),
+        }
+    }
+
     /// Renders Markdown using Python Markdown.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     pub fn new(

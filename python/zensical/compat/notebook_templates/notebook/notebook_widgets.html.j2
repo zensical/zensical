@@ -1,0 +1,35 @@
+<script data-zensical-widgets>
+(function () {
+  function render() {
+    const view = document.querySelector('script[type="application/vnd.jupyter.widget-view+json"]');
+    if (!view) return;
+
+    // The existing AMD renderer is reused after instant navigation. The bundle
+    // itself is used for rendering when it is loaded for the first time.
+    const module = "@jupyter-widgets/html-manager/dist/libembed-amd";
+    const require = window.requirejs;
+    if (require && require.defined(module)) {
+      require([module], embed => embed.renderWidgets());
+      return;
+    }
+
+    let url = {{ resources.widget_renderer_url | tojson }};
+    if (!url) {
+      url = {{ (resources.jupyter_widgets_base_url ~ '@jupyter-widgets/html-manager@' ~ resources.html_manager_semver_range ~ '/dist/embed-amd.js') | tojson }};
+      try {
+        const state = JSON.parse(view.textContent);
+        if (!state.version_major || state.version_major < 2)
+          url = {{ (resources.jupyter_widgets_base_url ~ '@jupyter-js-widgets@*/dist/embed.js') | tojson }};
+      } catch (error) {}
+    }
+    const script = document.createElement("script");
+    script.src = url;
+    document.body.appendChild(script);
+  }
+
+  if (document.readyState === "loading")
+    document.addEventListener("DOMContentLoaded", render, { once: true });
+  else
+    render();
+}());
+</script>

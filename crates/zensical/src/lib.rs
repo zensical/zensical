@@ -56,7 +56,7 @@ mod template;
 mod watcher;
 mod workflow;
 
-use compat::mkdocs::plugin::{meta, optimize};
+use compat::mkdocs::plugin::{jupyter, meta, optimize};
 use config::Config;
 use path::SourcePath;
 use server::{create_server, ServeOptions};
@@ -398,9 +398,21 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
                     })?;
                     report_failures(&runner)?;
                 }
+                if serve && let Some(plugin) = &config.project.plugins.jupyter {
+                    jupyter::finalize(plugin, config.docs_root().as_path())
+                        .map_err(|err| {
+                            PyRuntimeError::new_err(err.to_string())
+                        })?;
+                }
             }
             None => {}
             Some(Message::Finished) => {
+                if let Some(plugin) = &config.project.plugins.jupyter {
+                    jupyter::finalize(plugin, config.docs_root().as_path())
+                        .map_err(|err| {
+                            PyRuntimeError::new_err(err.to_string())
+                        })?;
+                }
                 optimize.report().map_err(|error| {
                     PyRuntimeError::new_err(format!("{error:#}"))
                 })?;

@@ -43,6 +43,7 @@ pub mod exclude;
 mod git;
 pub mod git_authors;
 pub mod git_revision_date_localized;
+pub mod jupyter;
 pub mod literate_nav;
 pub mod llmstxt;
 pub mod meta;

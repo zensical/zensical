@@ -79,8 +79,11 @@ build = ["maturin>=1.10.2"]
 dev = [
     { include-group = "build" },
     "beautifulsoup4>=4.14.3",
+    "ipykernel>=6,<8",
+    "jupytext>=1.13.8,<2",
     "lxml>=6.1.0",
     "mkdocstrings[python]>=1.0.6",
+    "nbconvert>=7.2.9,<8",
     "pandas>=2.3.3",
     "pytest>=9.0.3",
     "ruff>=0.12.8",
@@ -103,4 +106,5 @@ features = ["pyo3/extension-module"]
 manifest-path = "crates/zensical/Cargo.toml"
 include = [
   "python/zensical/bootstrap/**/*",
+  "python/zensical/compat/notebook_templates/**/*",
 ]
