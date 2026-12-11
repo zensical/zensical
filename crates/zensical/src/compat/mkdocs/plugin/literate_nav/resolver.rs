@@ -466,9 +466,10 @@ impl<'a> Resolver<'a> {
 /// Resolves native literate navigation and attaches rendered page facts.
 pub fn resolve(
     settings: &Settings, documents: &BTreeMap<String, String>, pages: &[Page],
+    all_pages: &[Page],
 ) -> Result<NavigationResolution> {
     let plan = Resolver::new(settings, documents, pages).resolve()?;
-    Ok(plan.compile(pages.to_vec()))
+    Ok(plan.compile(all_pages.to_vec()))
 }
 
 /// Joins and normalizes two POSIX paths while preserving a leading slash.

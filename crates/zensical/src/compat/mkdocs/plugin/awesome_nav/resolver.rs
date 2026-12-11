@@ -120,6 +120,7 @@ struct Resolver<'a> {
     settings: &'a Settings,
     documents: &'a BTreeMap<String, String>,
     catalog: Catalog,
+    references: BTreeMap<String, PageInfo>,
     pages: &'a [Page],
     seen: HashSet<String>,
     resolving: HashSet<String>,
@@ -219,13 +220,14 @@ impl Catalog {
 impl<'a> Resolver<'a> {
     fn new(
         settings: &'a Settings, documents: &'a BTreeMap<String, String>,
-        pages: &'a [Page],
+        pages: &[Page], all_pages: &'a [Page],
     ) -> Self {
         Self {
             settings,
             documents,
             catalog: Catalog::new(pages),
-            pages,
+            references: Catalog::new(all_pages).pages,
+            pages: all_pages,
             seen: HashSet::new(),
             resolving: HashSet::new(),
             parsed: HashMap::new(),
@@ -478,7 +480,7 @@ impl<'a> Resolver<'a> {
                 value: Named::Target(target),
             } => {
                 let path = join(root, &target);
-                if let Some(page) = self.catalog.page(&path) {
+                if let Some(page) = self.references.get(&path) {
                     Ok(Entry::Page(Resolved::page(page, Some(title))))
                 } else if self.catalog.is_directory(&path) {
                     Ok(Entry::Directory {
@@ -524,7 +526,7 @@ impl<'a> Resolver<'a> {
         effective: &Effective,
     ) -> Entry {
         let path = join(root, target.trim_end_matches('/'));
-        if let Some(page) = self.catalog.page(&path) {
+        if let Some(page) = self.references.get(&path) {
             return Entry::Page(Resolved::page(page, title));
         }
         if self.catalog.is_directory(&path) {
@@ -813,8 +815,9 @@ fn components(path: &str) -> usize {
 /// Resolves native awesome-nav configuration and returns diagnostics.
 pub fn resolve(
     settings: &Settings, documents: &BTreeMap<String, String>, pages: &[Page],
+    all_pages: &[Page],
 ) -> Result<(NavigationResolution, Vec<Diagnostic>)> {
-    Resolver::new(settings, documents, pages)
+    Resolver::new(settings, documents, pages, all_pages)
         .resolve()
         .context("failed to resolve awesome navigation")
 }
