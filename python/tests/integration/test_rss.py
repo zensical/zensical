@@ -221,6 +221,78 @@ plugins: [rss]
     assert items[0]["tags"] is None
 
 
+@pytest.mark.parametrize(
+    ("shallow", "plugin", "warns"),
+    [
+        (True, "rss", True),
+        (False, "rss", False),
+        (True, "rss: {use_git: false}", False),
+        (True, "rss: {enabled: false}", False),
+        (
+            True,
+            "rss: {rss_feed_enabled: false, json_feed_enabled: false}",
+            False,
+        ),
+    ],
+)
+def test_shallow_repository_warning(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    shallow: bool,
+    plugin: str,
+    warns: bool,
+) -> None:
+    # Both pages share one history and need only one shallow-clone warning.
+    source = tmp_path / "source"
+    docs = source / "docs"
+    docs.mkdir(parents=True)
+    (docs / "index.md").write_text("# Home\n", encoding="utf-8")
+    (docs / "post.md").write_text("# Post\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    subprocess.run(["git", "-C", str(source), "add", "docs"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Add pages",
+        ],
+        check=True,
+    )
+
+    # Clone through a file URL so Git honors the requested history depth.
+    clone = tmp_path / "clone"
+    depth = ["--depth=1"] if shallow else []
+    subprocess.run(
+        ["git", "clone", "-q", *depth, source.as_uri(), str(clone)], check=True
+    )
+    capfd.readouterr()
+
+    _build(
+        clone,
+        f"""site_name: Feed test
+site_url: https://example.org/
+plugins:
+  - {plugin}
+""",
+    )
+
+    # Only an active feed using shallow Git history needs the diagnostic.
+    stderr = capfd.readouterr().err
+    assert stderr.count("WARNING -  rss: shallow repository") == int(warns)
+    if warns:
+        assert "feed dates derived from Git may be incorrect" in stderr
+        assert "fetch-depth: 0" in stderr
+
+
 def test_yaml_timestamp_keeps_explicit_offset(tmp_path: Path) -> None:
     docs = tmp_path / "docs"
     docs.mkdir()
