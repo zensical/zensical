@@ -188,12 +188,15 @@ impl<'a> Serializer<'a> {
             return;
         }
 
-        // Preservation is inherited. Script and style bodies are always kept
+        // Preservation is inherited. Script and style bodies are kept
         // verbatim until their optional language minifier accepts them.
+        // Noscript content must also retain its source: it is interpreted as
+        // HTML when scripting is disabled, but as raw text when it is enabled.
         let preserve = preserve
             || self.is_preserved()
             || tag.name == "script"
             || tag.name == "style"
+            || tag.name == "noscript"
             || self
                 .options
                 .pre_tags

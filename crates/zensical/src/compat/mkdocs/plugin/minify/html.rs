@@ -291,6 +291,19 @@ mod tests {
     }
 
     #[test]
+    fn preserves_noscript_fallback_markup() {
+        let input = concat!(
+            "<html><head><noscript>",
+            r#"<link rel="stylesheet" href="/font.css?a=1&amp;b=2">"#,
+            "</noscript></head><body><noscript>",
+            "<p>Enable <strong>JavaScript</strong> &amp; reload.</p>",
+            "</noscript></body></html>",
+        );
+
+        assert_eq!(minify(input, &options(), false, false), input);
+    }
+
+    #[test]
     fn preserves_foreign_element_and_attribute_case() {
         let input = r#"<svg viewBox="0 0 10 10"><linearGradient gradientUnits="userSpaceOnUse"></linearGradient></svg>"#;
         assert_eq!(
