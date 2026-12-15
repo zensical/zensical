@@ -77,7 +77,7 @@ pub fn artifacts(
         }
         if settings.json_feed_enabled {
             let value =
-                json::render(project, docs, settings, json_name, entries, now)?;
+                json::render(project, docs, settings, json_name, entries, now);
             let bytes = if settings.pretty_print {
                 serde_json::to_vec_pretty(&value)?
             } else {

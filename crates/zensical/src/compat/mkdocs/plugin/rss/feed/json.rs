@@ -25,7 +25,6 @@
 
 //! JSON Feed 1.1 serialization.
 
-use anyhow::Result;
 use serde_json::{json, Value as Json};
 
 use crate::compat::mkdocs::plugin::rss::Entry;
@@ -44,17 +43,17 @@ use super::{base_url, feed_url};
 pub fn render(
     project: &Project, docs: &SourceRoot, settings: &RssPluginConfig,
     name: &str, entries: &[Entry], now: &super::Stamp,
-) -> Result<Json> {
+) -> Json {
     let base = base_url(project);
     let items = entries
         .iter()
         .map(|entry| {
             let image = image(entry, docs, base.as_deref());
-            Ok(json!({
+            json!({
                 "id": entry.page.canonical_url,
                 "url": link(entry, settings),
                 "title": entry.page.title,
-                "content_html": description(entry, settings)?,
+                "content_html": description(entry, settings),
                 "image": image.map(|image| image.url),
                 "date_published": entry.created.as_ref().unwrap_or(now).json,
                 "date_modified": entry.updated.as_ref().unwrap_or(now).json,
@@ -62,10 +61,10 @@ pub fn render(
                     .map(|name| json!({"name": name})).collect::<Vec<_>>(),
                 "tags": (!settings.categories.is_empty())
                     .then(|| categories(entry, settings)),
-            }))
+            })
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(json!({
+        .collect::<Vec<_>>();
+    json!({
         "version": "https://jsonfeed.org/version/1.1",
         "title": settings.feed_title.as_deref().unwrap_or(&project.site_name),
         "home_page_url": base,
@@ -75,5 +74,5 @@ pub fn render(
         "authors": project.site_author.iter().map(|name| json!({"name": name})).collect::<Vec<_>>(),
         "language": project.theme.language,
         "items": items,
-    }))
+    })
 }

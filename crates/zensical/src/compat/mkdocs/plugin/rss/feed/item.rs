@@ -25,9 +25,7 @@
 
 //! Page metadata and content used by both feed formats.
 
-use anyhow::{Context, Result};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
-use pyo3::prelude::*;
 use regex::Regex;
 use std::fs;
 use std::path::PathBuf;
@@ -37,6 +35,8 @@ use crate::compat::mkdocs::plugin::rss::Entry;
 use crate::config::plugins::RssPluginConfig;
 use crate::path::SourceRoot;
 use crate::structure::dynamic::Dynamic;
+
+mod excerpt;
 
 // ----------------------------------------------------------------------------
 // Structs
@@ -96,68 +96,38 @@ pub fn comments(entry: &Entry, settings: &RssPluginConfig) -> Option<String> {
     ))
 }
 
-/// Selects or renders the page description for a feed item.
-pub fn description(
-    entry: &Entry, settings: &RssPluginConfig,
-) -> Result<String> {
-    if settings.abstract_chars_count == -1 {
-        // Native page rendering includes default heading permalink controls.
-        // Material's RSS page-content hook runs before those controls appear.
-        static HEADERLINK: OnceLock<Regex> = OnceLock::new();
-        let pattern = HEADERLINK.get_or_init(|| {
-            Regex::new(r#"<a\b[^>]*\bclass="headerlink"[^>]*>[^<]*</a>"#)
-                .expect("fixed heading permalink pattern is valid")
-        });
-        return Ok(pattern.replace_all(&entry.page.content, "").into_owned());
-    }
-    if let Some(Dynamic::Map(rss)) = entry.page.meta.get("rss")
-        && let Some(Dynamic::String(value)) = rss.get("feed_description")
-        && !value.is_empty()
-    {
-        return Ok(value.clone());
-    }
-    if let Some(Dynamic::String(value)) = entry.page.meta.get("description")
-        && !value.is_empty()
-    {
-        return Ok(value.clone());
-    }
-    if settings.abstract_chars_count == 0 {
-        return Ok(String::new());
-    }
-    let raw = if settings.abstract_delimiter.is_empty() {
-        entry.body.as_ref()
-    } else {
-        entry
-            .body
-            .split_once(&settings.abstract_delimiter)
-            .map_or(entry.body.as_ref(), |(before, _)| before)
-    };
-    let raw = if raw.len() == entry.body.len()
-        && settings.abstract_chars_count >= 0
-    {
-        let limit = usize::try_from(settings.abstract_chars_count).unwrap_or(0);
-        if raw.chars().count() > limit {
-            format!(
-                "{}...",
-                raw.chars()
-                    .take(limit.saturating_sub(3))
-                    .collect::<String>()
-            )
-        } else {
-            raw.to_owned()
+/// Selects metadata or an excerpt from the rendered page for a feed item.
+pub fn description(entry: &Entry, settings: &RssPluginConfig) -> String {
+    static HEADERLINK: OnceLock<Regex> = OnceLock::new();
+    if settings.abstract_chars_count != -1 {
+        if let Some(Dynamic::Map(rss)) = entry.page.meta.get("rss")
+            && let Some(Dynamic::String(value)) = rss.get("feed_description")
+            && !value.is_empty()
+        {
+            return value.clone();
         }
-    } else {
-        raw.to_owned()
-    };
-    if raw.is_empty() {
-        return Ok(String::new());
+        if let Some(Dynamic::String(value)) = entry.page.meta.get("description")
+            && !value.is_empty()
+        {
+            return value.clone();
+        }
+        if settings.abstract_chars_count == 0 {
+            return String::new();
+        }
     }
-    Python::attach(|py| {
-        py.import("markdown")?
-            .call_method1("markdown", (raw,))?
-            .extract::<String>()
-    })
-    .context("rendering rss description")
+
+    // Theme controls must neither appear in the feed nor consume its text limit.
+    let pattern = HEADERLINK.get_or_init(|| {
+        Regex::new(r#"<a\b[^>]*\bclass="headerlink"[^>]*>[^<]*</a>"#)
+            .expect("fixed heading permalink pattern is valid")
+    });
+    let content = pattern.replace_all(&entry.page.content, "");
+    excerpt::render(
+        &content,
+        entry.page.canonical_url.as_deref(),
+        &settings.abstract_delimiter,
+        settings.abstract_chars_count,
+    )
 }
 
 /// Resolves explicit and Material blog authors in plugin precedence order.
