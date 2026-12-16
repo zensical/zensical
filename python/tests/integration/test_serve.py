@@ -21,10 +21,11 @@
 # FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 # IN THE SOFTWARE.
 
-"""Test the URLs advertised by the preview server."""
+"""Test preview server addresses, restarts, and proxy requests."""
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import subprocess
@@ -145,6 +146,88 @@ printf '%s\n' "$1" > "$ZENSICAL_TEST_OPENED_URL"
                 with opener.open(url, timeout=5) as response:
                     assert response.status == 200
                     assert b"Ephemeral port test" in response.read()
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "changed_file",
+    ["zensical.toml", "src/project/__init__.py"],
+)
+def test_serve_restarts_after_configuration_or_source_changes(
+    tmp_path: Path, changed_file: str
+) -> None:
+    """Keep serving updated pages on the same port after repeated restarts."""
+    # Each replacement server must reuse the old listener's address.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "index.md").write_text(
+        "# API reference\n\n::: project\n", encoding="utf-8"
+    )
+    source = tmp_path / "src/project/__init__.py"
+    source.parent.mkdir(parents=True)
+    source.write_text('"""Source revision 0."""\n', encoding="utf-8")
+    source_mtime = source.stat().st_mtime
+
+    config = tmp_path / "zensical.toml"
+    config_template = (
+        '[project]\nsite_name = "Configuration revision {revision}"\n'
+        f'dev_addr = "127.0.0.1:{port}"\n'
+        "[project.plugins.mkdocstrings.handlers.python]\n"
+        'paths = ["src"]\n'
+    )
+    config.write_text(config_template.format(revision=0), encoding="utf-8")
+
+    command = [sys.executable, "-m", "zensical", "serve"]
+    log_path = tmp_path / "serve.log"
+    page = tmp_path / "site/index.html"
+    opener = build_opener(ProxyHandler({}))
+    with log_path.open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(  # noqa: S603
+            command, cwd=tmp_path, stdout=log, stderr=subprocess.STDOUT
+        )
+        try:
+            wait_for_serve(
+                lambda: "Source revision 0" in page.read_text(),
+                process,
+                log_path.read_text,
+            )
+
+            # Every edit must rebuild the page and serve its updated content.
+            for revision in range(1, 6):
+                if changed_file == "zensical.toml":
+                    config.write_text(
+                        config_template.format(revision=revision),
+                        encoding="utf-8",
+                    )
+                    expected = f"Configuration revision {revision}"
+                else:
+                    source.write_text(
+                        f'"""Source revision {revision}."""\n', encoding="utf-8"
+                    )
+                    # Source cache keys use timestamps rounded to whole seconds.
+                    mtime = source_mtime + revision
+                    os.utime(source, (mtime, mtime))
+                    expected = f"Source revision {revision}"
+
+                wait_for_serve(
+                    lambda expected=expected: expected in page.read_text(),
+                    process,
+                    log_path.read_text,
+                )
+                url = f"http://127.0.0.1:{port}"
+                with opener.open(url, timeout=5) as response:
+                    assert response.status == 200
+                    assert expected.encode() in response.read()
         finally:
             process.terminate()
             try:

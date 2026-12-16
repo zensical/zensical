@@ -28,6 +28,7 @@
 use crossbeam::channel::{unbounded, Receiver};
 use mio::Waker;
 use pyo3::FromPyObject;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::{fs, thread};
 
@@ -45,6 +46,16 @@ use client::Client;
 // Structs
 // ----------------------------------------------------------------------------
 
+/// A preview server that stops and joins its thread when dropped.
+pub struct PreviewServer {
+    /// Waker for the server polling loop.
+    waker: Arc<Waker>,
+    /// Whether the server should shut down.
+    shutdown: Arc<AtomicBool>,
+    /// Server thread.
+    thread: Option<thread::JoinHandle<Result>>,
+}
+
 /// Serve options.
 #[derive(Clone, Debug, FromPyObject, PartialEq, Eq)]
 #[pyo3(from_item_all)]
@@ -58,13 +69,36 @@ pub struct ServeOptions {
 }
 
 // ----------------------------------------------------------------------------
+// Implementations
+// ----------------------------------------------------------------------------
+
+impl PreviewServer {
+    /// Returns a waker for reload notifications.
+    pub fn waker(&self) -> Arc<Waker> {
+        self.waker.clone()
+    }
+}
+
+impl Drop for PreviewServer {
+    fn drop(&mut self) {
+        // Request shutdown before waking the polling loop, then wait for the
+        // listener to be released before another run binds the same address.
+        self.shutdown.store(true, Ordering::Release);
+        let _ = self.waker.wake();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
 // Functions
 // ----------------------------------------------------------------------------
 
-/// An HTTP server is created with its waker and advertised addresses returned.
+/// Creates a preview server and returns its advertised addresses.
 pub fn create_server(
     config: &Config, receiver: Receiver<String>, options: ServeOptions,
-) -> (Arc<Waker>, Vec<String>) {
+) -> (PreviewServer, Vec<String>) {
     let site_dir = config.output_root().as_path().to_owned();
     fs::create_dir_all(&site_dir).expect("site directory could not be created");
 
@@ -90,8 +124,10 @@ pub fn create_server(
     };
     // Create new thread to run the server
     let base = config.get_base_path();
-    thread::spawn({
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let thread = thread::spawn({
         let tx = tx.clone();
+        let shutdown = shutdown.clone();
         move || -> Result {
             // Ensure site directory exists
             fs::create_dir_all(&site_dir).unwrap();
@@ -137,16 +173,24 @@ pub fn create_server(
 
             // The waker and advertised addresses are sent to the main thread.
             let _ = tx.send(Ok((server.waker(), addrs)));
-            loop {
+            while !shutdown.load(Ordering::Acquire) {
                 server.poll(Some(&receiver))?;
             }
+            Ok(())
         }
     });
 
     // Server details are returned after successful binding, or the error is
     // reported if the server thread could not be started.
     match rx.recv().expect("invariant") {
-        Ok(server) => server,
+        Ok((waker, addrs)) => (
+            PreviewServer {
+                waker,
+                shutdown,
+                thread: Some(thread),
+            },
+            addrs,
+        ),
         Err(err) => {
             eprintln!("Error: {err}");
             std::process::exit(1);
