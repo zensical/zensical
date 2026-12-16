@@ -40,6 +40,8 @@ use crate::structure::dynamic::Dynamic;
 use crate::structure::page::{Page, PageDescriptor, PageOrigin};
 use crate::workflow::{output::Artifact, Configuration};
 
+use super::git as repository;
+
 mod date;
 mod feed;
 
@@ -129,7 +131,16 @@ impl Rss {
                 ),
                 config: instance.config.clone(),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if instances.iter().any(|instance| instance.config.use_git)
+            && repository::text(
+                &config.project.root_dir,
+                &["rev-parse", "--is-shallow-repository"],
+            )
+            .is_ok_and(|shallow| shallow == "true")
+        {
+            eprintln!("WARNING -  rss: shallow repository; feed dates derived from Git may be incorrect. Fetch the full Git history (set fetch-depth: 0 in actions/checkout on GitHub Actions).");
+        }
         Self {
             instances: Arc::new(instances),
             project: config.project.clone(),
