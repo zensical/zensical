@@ -117,7 +117,7 @@ pub fn render(
         for category in categories(entry, settings) {
             element(&mut xml, "category", &category, sep)?;
         }
-        element(&mut xml, "description", &description(entry, settings)?, sep)?;
+        element(&mut xml, "description", &description(entry, settings), sep)?;
         if let Some(link) = link(entry, settings) {
             element(&mut xml, "link", &link, sep)?;
             if let Some(source) = feed_url(project, name) {

@@ -36,6 +36,23 @@ def _titles(path: Path) -> list[str]:
     ]
 
 
+def _descriptions(site: Path) -> list[dict[str, str]]:
+    """Read item descriptions from both formats and both date orderings."""
+    feeds = []
+    for kind in ("created", "updated"):
+        path = site / f"feed_json_{kind}.json"
+        items = json.loads(path.read_text("utf-8"))["items"]
+        feeds.append({item["title"]: item["content_html"] for item in items})
+
+        root = ET.parse(site / f"feed_rss_{kind}.xml").getroot()
+        descriptions = {}
+        for item in root.findall("./channel/item"):
+            title = item.findtext("title") or ""
+            descriptions[title] = item.findtext("description") or ""
+        feeds.append(descriptions)
+    return feeds
+
+
 def test_created_updated_feeds_use_metadata_and_final_page_routes(
     tmp_path: Path,
 ) -> None:
@@ -370,6 +387,108 @@ plugins:
     assert item["content_html"] == (
         '<h1 id="heading">Heading</h1>\n<p>Complete body.</p>'
     )
+
+
+@pytest.mark.parametrize("directory_urls", [True, False])
+def test_rendered_abstracts(tmp_path: Path, directory_urls: bool) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "first.md").write_text("# First {#first}\n", encoding="utf-8")
+    (docs / "image.svg").write_text("<svg/>", encoding="utf-8")
+
+    # Definitions after the separator must still resolve in the excerpt.
+    (docs / "post.md").write_text(
+        "---\ntitle: Post\ndate: 2024-01-01\n---\n"
+        "[First](first.md#first), [reference][later], [automatic][first].\n\n"
+        "![Image](image.svg)\n\n"
+        "!!! note\n    Render this admonition.\n\n"
+        f"{'Keep this text. ' * 20}\n\n"
+        "<!-- more -->\n\nHidden remainder.\n\n[later]: first.md#first\n",
+        encoding="utf-8",
+    )
+    config = f"""site_name: Rendered abstracts
+site_url: https://example.org/docs/
+use_directory_urls: {str(directory_urls).lower()}
+markdown_extensions: [admonition, attr_list]
+plugins:
+  - autorefs
+  - rss:
+      use_git: false
+      match_path: post.md
+      date_from_meta: {{as_creation: date, as_update: date}}
+"""
+
+    site = _build(tmp_path, config)
+    feeds = _descriptions(site)
+    route = "first/" if directory_urls else "first.html"
+    target = f"https://example.org/docs/{route}"
+
+    for feed in feeds:
+        content = feed["Post"]
+        assert content.count(f'href="{target}#first"') == 3
+        assert 'src="https://example.org/docs/image.svg"' in content
+        assert '<div class="admonition note">' in content
+        assert "Render this admonition." in content
+        assert "Keep this text. " * 19 in content
+        assert "Hidden remainder" not in content
+        assert "<!-- more -->" not in content
+
+    # Rebuilding from cached Markdown must produce the same feed content.
+    _build(tmp_path, config)
+
+    assert _descriptions(site) == feeds
+
+
+def test_abstract_visible_text_limit(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "first.md").write_text("# First\n", encoding="utf-8")
+    (docs / "post.md").write_text(
+        f"---\ntitle: Post\n---\n[**{'é' * 200}**](first.md)\n",
+        encoding="utf-8",
+    )
+
+    site = _build(
+        tmp_path,
+        """site_name: Visible abstract limit
+site_url: https://example.org/docs/
+plugins:
+  - rss:
+      use_git: false
+      match_path: post.md
+""",
+    )
+
+    url = "https://example.org/docs/first/"
+    text = "é" * 157 + "..."
+    for feed in _descriptions(site):
+        content = feed["Post"]
+        assert content == f'<p><a href="{url}"><strong>{text}</strong></a></p>'
+
+
+@pytest.mark.parametrize("separator", [True, False])
+def test_partial_admonitions(tmp_path: Path, separator: bool) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    marker = "<!-- more -->" if separator else ""
+    (docs / "post.md").write_text(
+        "---\ntitle: Post\n---\nIntro.\n\n"
+        f"!!! note\n    Partial {marker} {'content ' * 30}\n",
+        encoding="utf-8",
+    )
+
+    site = _build(
+        tmp_path,
+        """site_name: Partial containers
+site_url: https://example.org/
+markdown_extensions: [admonition]
+plugins:
+  - rss: {use_git: false}
+""",
+    )
+
+    for feed in _descriptions(site):
+        assert feed["Post"] == "<p>Intro.</p>"
 
 
 def test_incompatible_match_pattern_is_reported(tmp_path: Path) -> None:

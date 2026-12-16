@@ -27,17 +27,18 @@
 
 use anyhow::Result;
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use zrx::id::Id;
 use zrx::stream::function::Collection;
-use zrx::stream::{Key, Stream, StreamSetExt, StreamTupleExt, Value};
+use zrx::stream::{Key, Signal, Stream, StreamSetExt, Value};
 
 use crate::config::plugins::RssPluginConfig;
 use crate::config::{Config, Project};
 use crate::path::SourceRoot;
 use crate::structure::dynamic::Dynamic;
-use crate::structure::page::{Page, PageDescriptor, PageOrigin};
+use crate::structure::page::{Page, PageOrigin};
 use crate::workflow::{output::Artifact, Configuration};
 
 use super::git as repository;
@@ -45,6 +46,7 @@ use super::git as repository;
 mod date;
 mod feed;
 
+use super::autorefs;
 use date::{git_dates, resolve, Stamp};
 
 // ----------------------------------------------------------------------------
@@ -76,12 +78,19 @@ struct Instance {
 struct Entry {
     /// Final page and its metadata.
     page: Page,
-    /// Original Markdown body used for excerpts.
-    body: Arc<str>,
     /// Creation date, or the current feed build time.
     created: Option<Stamp>,
     /// Update date, or the current feed build time.
     updated: Option<Stamp>,
+}
+
+/// A rendered page and its references awaiting the settled link registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    /// Page content, metadata, and final route.
+    pub page: Page,
+    /// References collected when rendering the page's Markdown.
+    pub references: Arc<autorefs::References>,
 }
 
 /// A seed keeps an empty feed alive when no pages match.
@@ -148,13 +157,13 @@ impl Rss {
         }
     }
 
-    /// Produces feed artifacts from final pages and their original Markdown.
-    // Keep the seed, join, bounded reduction, and output stages together.
+    /// Produces feed artifacts from rendered pages with resolved references.
+    // Keep reference resolution, bounded selection, and output stages together.
     #[allow(clippy::too_many_lines)]
     #[must_use]
     pub fn setup(
-        &self, pages: &Stream<Id, Page>,
-        descriptors: &Stream<Id, PageDescriptor>,
+        &self, pages: &Stream<Id, Input>,
+        registry: &Signal<Id, autorefs::Registry>,
         configuration: &Stream<Id, Configuration>,
     ) -> Stream<Id, Artifact> {
         if self.instances.is_empty() {
@@ -181,8 +190,9 @@ impl Rss {
         });
 
         let rss = self.clone();
-        let candidates = (pages.clone(), descriptors.clone()).join().flat_map(
-            move |(page, descriptor): &(Page, PageDescriptor)| {
+        let candidates = pages.product(registry).flat_map(
+            move |(input, registry): &(Input, autorefs::Registry)| {
+                let page = &input.page;
                 if matches!(page.meta.get("draft"), Some(Dynamic::Bool(true))) {
                     return Ok::<_, anyhow::Error>(Vec::new());
                 }
@@ -214,8 +224,18 @@ impl Rss {
                 } else {
                     None
                 };
-                let body: Arc<str> =
-                    Arc::from(descriptor.document.body.as_str());
+                // Page rendering reports unresolved references. Feeds reuse
+                // the same registry so cached reference slots become links.
+                let content = registry.replace_slots(
+                    page.content.clone(),
+                    &input.references,
+                    &page.url,
+                    &mut autorefs::UnresolvedAutorefs::default(),
+                );
+                let mut page = page.clone();
+                if content != page.content {
+                    page.apply_derived(Some(content), None, BTreeMap::new());
+                }
                 eligible
                     .into_iter()
                     .map(|(index, instance)| {
@@ -252,7 +272,6 @@ impl Rss {
                                 instance: index,
                                 entry: Some(Entry {
                                     page: page.clone(),
-                                    body: body.clone(),
                                     created,
                                     updated,
                                 }),
@@ -326,6 +345,7 @@ impl Rss {
 // ----------------------------------------------------------------------------
 
 impl Value for Entry {}
+impl Value for Input {}
 impl Value for Candidate {}
 impl Value for Ranked {}
 

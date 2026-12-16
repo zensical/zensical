@@ -444,9 +444,16 @@ impl Main {
         });
         let mkdocstrings = mkdocstrings::Mkdocstrings::new(&self.config);
         mkdocstrings.setup(mkdocstrings::Dependencies { navigation: &nav });
-        // Feed inputs are final pages and their original Markdown bodies.
-        let rss_artifacts =
-            rss::Rss::new(&self.config).setup(&page, &markdown, &configuration);
+        let rss_documents =
+            rendered_page.map(|rendered: &RenderedPage| rss::Input {
+                page: rendered.page.clone(),
+                references: rendered.html.autorefs.clone(),
+            });
+        let rss_artifacts = rss::Rss::new(&self.config).setup(
+            &rss_documents,
+            &autorefs,
+            &configuration,
+        );
         let social = social::Social::new(&self.config, self.serve, self.strict);
         let social_metadata = social.setup(social::Dependencies {
             pages: &page,

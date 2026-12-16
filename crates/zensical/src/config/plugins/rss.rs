@@ -57,9 +57,9 @@ pub struct RssPluginInstance {
 pub struct RssPluginConfig {
     /// Enables this plugin instance.
     pub enabled: bool,
-    /// Character limit for inferred abstracts, or `-1` for full content.
+    /// Visible character limit for inferred abstracts, or `-1` for full content.
     pub abstract_chars_count: i64,
-    /// Optional Markdown excerpt marker.
+    /// Optional excerpt marker retained in rendered HTML.
     pub abstract_delimiter: String,
     /// Metadata fields used as item categories.
     pub categories: Vec<String>,
