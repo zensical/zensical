@@ -73,9 +73,33 @@
   {% endif %}
 {% endblock data_latex %}
 
-{% set cell_ids = namespace(next=0) %}
+{# A blank input can still have saved outputs. #}
+{% block input_group %}
+  {% if cell.source | trim %}{{ super() }}{% endif %}
+{% endblock input_group %}
+
+{# Markdown cells do not need a prompt column. #}
+{% block empty_in_prompt %}{% endblock empty_in_prompt %}
+
+{% macro prompt(label, count) -%}
+  <span class="md-visually-hidden">{{ label }} </span>[{{ count | e if count is defined and count is not none else "&nbsp;" }}]
+{%- endmacro %}
+
+{% block in_prompt %}
+<div class="jp-InputPrompt jp-InputArea-prompt">
+  {{- prompt("In", cell.execution_count) -}}
+</div>
+{% endblock in_prompt %}
+
+{% block output_area_prompt %}
+<div class="jp-OutputPrompt jp-OutputArea-prompt">
+  {%- if output.output_type == "execute_result" -%}
+    {{- prompt("Out", cell.execution_count) -}}
+  {%- endif -%}
+</div>
+{% endblock output_area_prompt %}
+
 {% block input %}
-  {% set cell_ids.next = cell_ids.next + 1 %}
   <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
     {% if cell.metadata.get("tags") %}
       <div class="celltoolbar">
@@ -83,12 +107,6 @@
       </div>
     {% endif %}
     <div class="CodeMirror cm-s-jupyter">
-      <button type="button" class="notebook-copy" data-clipboard-target="#cell-{{ cell_ids.next }}"
-              aria-label="Copy to Clipboard">
-        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16">
-          <path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0114.25 11h-7.5A1.75 1.75 0 0115 9.25v-7.5a.25.25 0 00-.25-.25h-7.5a.25.25 0 00-.25.25v7.5A.25.25 0 007.25 10h7.5zM1.75 5C.784 5 0 5.784 0 6.75v7.5C0 15.216.784 16 1.75 16h7.5A1.75 1.75 0 0011 14.25v-1.5a.75.75 0 00-1.5 0v1.5a.25.25 0 01-.25.25h-7.5a.25.25 0 01-.25-.25v-7.5a.25.25 0 01.25-.25h1.5a.75.75 0 000-1.5z"/>
-        </svg>
-      </button>
       {{ cell.source | highlight_code(metadata=cell.metadata) }}
     </div>
   </div>
