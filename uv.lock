@@ -2107,7 +2107,7 @@ requires-dist = [
     { name = "pymdown-extensions", specifier = ">=11.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "tomli", specifier = ">=2.4.0" },
-    { name = "zensical-ui", specifier = "==0.0.45" },
+    { name = "zensical-ui", specifier = "==0.0.46" },
 ]
 
 [package.metadata.requires-dev]
@@ -2135,9 +2135,9 @@ docker = [
 
 [[package]]
 name = "zensical-ui"
-version = "0.0.45"
+version = "0.0.46"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c9/a3/3b877979fda1fd1156dba241c3fd03a4c580319ab1d193c07ab3adcc183b/zensical_ui-0.0.45.tar.gz", hash = "sha256:d894cc122af985b27631336d7220a54fe2ecfc809fc52125d467d6b0dee46503", size = 4088887, upload-time = "2026-12-08T14:58:05.208Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/36/8c865f0b06ff487133510081350ffa176a8b519a5c04d0acf051d4d559d6/zensical_ui-0.0.46.tar.gz", hash = "sha256:ba90f90210f3856fc6a82e82cab720cb285df26c22f395f9b9fd1a026fd4155d", size = 4098925, upload-time = "2026-12-17T15:16:47.565Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/6f/5969358afe48de6a13336cec1141c6124aed0828f6234dc8e9ba205f079b/zensical_ui-0.0.45-py3-none-any.whl", hash = "sha256:281ec055651e3cf47ea8a6fb6cbe5772823a03352d0956829bf677dd77760ca2", size = 10123716, upload-time = "2026-12-08T14:58:03.106Z" },
+    { url = "https://files.pythonhosted.org/packages/42/99/84471b7d3cea85075cc06eaf776e9e22a966e88ee64f0b4ffd4bf663734a/zensical_ui-0.0.46-py3-none-any.whl", hash = "sha256:fcd32f439e61b19e4afcfc18ddc93824923dc1a7ee55257c6e29d21b8c08294d", size = 10135404, upload-time = "2026-12-17T15:16:44.62Z" },
 ]
