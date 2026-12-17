@@ -409,22 +409,19 @@ def _latex_output(source: str) -> str:
 
 
 def _highlight(kernel_language: str, classes: str) -> Callable[..., str]:
-    cell = 0
+    """Render notebook inputs as ordinary code blocks with a copy action."""
+    if "no-copy" not in classes.split():
+        classes = f"{classes} copy".strip()
 
     def render(
         source: str, language: str | None = None, metadata: Any = None
     ) -> str:
-        nonlocal cell
-        cell += 1
         lang = language or kernel_language
         formatter = HtmlFormatter(
-            cssclass=f"highlight highlight-ipynb hl-{lang} {classes}"
+            cssclass=f"highlight highlight-ipynb hl-{lang} {classes}",
+            wrapcode=True,
         )
-        highlighted = _pygments_highlight(source, formatter, lang, metadata)
-        return (
-            f'{highlighted}<div id="cell-{cell}" class="clipboard-copy-txt">'
-            f"{mistune.escape(source)}</div>\n"
-        )
+        return _pygments_highlight(source, formatter, lang, metadata)
 
     return render
 

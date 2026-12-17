@@ -240,7 +240,7 @@ def _cache_key(path: str, settings: dict[str, Any], execute: bool) -> str:
         "markdown_cell_processor",
         "html_exporter_options",
     )
-    digest = hashlib.sha256(b"zensical-notebook-v8\0")
+    digest = hashlib.sha256(b"zensical-notebook-v9\0")
     # Different source-local data may be read by identical notebooks.
     digest.update(str(Path(path).absolute()).encode())
     digest.update(b"\0")

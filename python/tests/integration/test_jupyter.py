@@ -627,7 +627,22 @@ def test_saved_notebook_is_page_with_toc_and_output(
     site = _build(tmp_path, "")
     content = (site / "demo" / "index.html").read_text("utf-8")
     assert "jupyter-wrapper" in content
-    assert 'data-clipboard-target="#cell-1"' in content
+    page = BeautifulSoup(content, "html.parser")
+    code = page.select_one(".jp-CodeCell .highlight.copy > pre > code")
+    assert code is not None
+    assert code.get_text().strip() == "1 + 1"
+    assert code.find("span") is not None
+    assert page.select_one(".notebook-copy, .clipboard-copy-txt") is None
+    for selector, direction in (
+        (".jp-InputPrompt", "In"),
+        (".jp-OutputPrompt", "Out"),
+    ):
+        prompt = page.select_one(selector)
+        assert prompt is not None
+        assert prompt.get_text() == f"{direction} [1]"
+        label = prompt.select_one(".md-visually-hidden")
+        assert label is not None
+        assert label.get_text(strip=True) == direction
     assert "Notebook title" in content
     # Explicit navigation labels keep the same precedence as other pages.
     assert "<title>Notebook - Notebooks</title>" in content
@@ -635,6 +650,51 @@ def test_saved_notebook_is_page_with_toc_and_output(
     assert ">2<" in content
     assert not (site / "demo.ipynb").exists()
     assert not (site / "demo" / "demo.ipynb").exists()
+
+
+@pytest.mark.parametrize("processor", ["jupyter", "mkdocs"])
+def test_notebook_code_markup(tmp_path: Path, processor: str) -> None:
+    notebook = _notebook(saved_output=False)
+    cell = notebook["cells"][1]
+    cell["source"] = ['print("<tag> & text")']
+    cell["metadata"]["tags"] = ["sample"]
+    notebook["cells"].append(
+        {
+            **cell,
+            "id": "blank",
+            "source": ["   "],
+            "outputs": [
+                {"output_type": "stream", "name": "stdout", "text": ["saved"]}
+            ],
+        }
+    )
+    config, settings = _site_markdown_project(tmp_path, notebook, "demo.ipynb")
+    settings["plugins"]["mkdocs-jupyter"].update(
+        markdown_cell_processor=processor,
+        highlight_extra_classes="extra no-copy",
+    )
+    config.write_text(safe_dump(settings), encoding="utf-8")
+    zensical.build(str(config), {"clean": True, "strict": True})
+
+    html = (tmp_path / "site/demo/index.html").read_text("utf-8")
+    page = BeautifulSoup(html, "html.parser")
+    assert page.select_one(".jp-MarkdownCell .jp-InputPrompt") is None
+    source, blank = page.select(".jp-CodeCell")
+    code = source.select_one(".highlight.extra.no-copy > pre > code")
+    assert code is not None
+    assert code.get_text().strip() == cell["source"][0]
+    assert source.select_one(".copy") is None
+    assert source.select_one(".cell-tag") is not None
+    prompt = source.select_one(".jp-InputPrompt")
+    assert prompt is not None
+    assert prompt.get_text().replace("\xa0", " ") == "In [ ]"
+
+    # The input is empty, but the saved stream and its empty prompt remain.
+    assert blank.select_one(".jp-Cell-inputWrapper") is None
+    assert "saved" in blank.get_text()
+    stream = blank.select_one(".jp-OutputPrompt")
+    assert stream is not None
+    assert not stream.contents
 
 
 @pytest.mark.parametrize("cache", [False, True])
@@ -981,6 +1041,7 @@ def test_custom_notebook_templates(
     assert page.title.get_text() == "Template page - Notebook Markdown"
     assert page.select_one('.md-nav--secondary a[href="#section"]') is not None
     assert page.select_one(".jp-InputPrompt, .jp-OutputPrompt") is None
+    assert page.select_one(".jp-CodeCell .highlight.copy > pre > code")
     assert "#abc123" in html
     assert page.select_one(".jp-CodeCell") is not None
     if extension == "ipynb":
