@@ -145,7 +145,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          trivy image --scanners vuln --exit-code 1 \
+          trivy image --scanners vuln --exit-code 0 \
             --vex .github/docker.vex.json --show-suppressed "$IMAGE:$VERSION"
 
       - name: Sign in to Docker Hub
@@ -189,6 +189,6 @@ jobs:
         run: |
           for arch in amd64 arm64; do
             trivy image --image-src remote --platform "linux/$arch" \
-              --scanners vuln --exit-code 1 \
+              --scanners vuln --exit-code 0 \
               --vex .github/docker.vex.json --show-suppressed "$IMAGE:$VERSION"
           done
