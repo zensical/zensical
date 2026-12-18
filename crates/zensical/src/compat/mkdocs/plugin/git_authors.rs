@@ -84,6 +84,8 @@ struct Index {
     pages: BTreeMap<String, Blame>,
     site: Blame,
     fallback: BTreeSet<String>,
+    site_info: Vec<(String, Dynamic)>,
+    site_summary: Option<Dynamic>,
 }
 
 impl GitAuthors {
@@ -127,30 +129,51 @@ impl GitAuthors {
                 plugin.facts(page, revision)
             },
         ));
-        let index = facts.reduce(|facts: &dyn Collection<Key<Id>, Facts>| {
-            let mut index = Index::default();
-            for facts in facts.values() {
-                if let Some(blame) = &facts.blame {
-                    index.pages.insert(facts.source.clone(), blame.clone());
+        let plugin = self.clone();
+        let index =
+            facts.reduce(move |facts: &dyn Collection<Key<Id>, Facts>| {
+                let mut index = Index::default();
+                for facts in facts.values() {
+                    if let Some(blame) = &facts.blame {
+                        index.pages.insert(facts.source.clone(), blame.clone());
+                    }
+                    if facts.fallback {
+                        index.fallback.insert(facts.source.clone());
+                    }
                 }
-                if facts.fallback {
-                    index.fallback.insert(facts.source.clone());
+                // Stable source order is used to select names for identities
+                // encountered under several spellings with the same email.
+                for blame in index.pages.values() {
+                    index.site.total += blame.total;
+                    for (email, author) in &blame.authors {
+                        let entry = index
+                            .site
+                            .authors
+                            .entry(email.clone())
+                            .or_insert_with(|| Author {
+                                lines: 0,
+                                ..author.clone()
+                            });
+                        entry.lines += author.lines;
+                    }
                 }
-            }
-            // Stable source order is used to select names for identities
-            // encountered under several spellings with the same email.
-            for blame in index.pages.values() {
-                index.site.total += blame.total;
-                for (email, author) in &blame.authors {
-                    let entry =
-                        index.site.authors.entry(email.clone()).or_insert_with(
-                            || Author { lines: 0, ..author.clone() },
-                        );
-                    entry.lines += author.lines;
-                }
-            }
-            Some(SharedIndex(Arc::new(index)))
-        });
+                let authors = plugin.sorted(&index.site, false);
+                let empty = Blame::default();
+                let info = Self::info(&authors, &empty, &index.site)
+                    .expect("site authorship counts fit in template integers");
+                index.site_info = authors
+                    .iter()
+                    .zip(info)
+                    .map(|(author, value)| {
+                        (author.email.clone(), Dynamic::Shared(Arc::new(value)))
+                    })
+                    .collect();
+                index.site_summary =
+                    Some(Dynamic::Shared(Arc::new(Dynamic::String(
+                        plugin.site_summary(&authors, index.site.total),
+                    ))));
+                Some(SharedIndex(Arc::new(index)))
+            });
         let plugin = self.clone();
         pages.product(&index).map(
             move |page: &PageDescriptor, index: &SharedIndex| {
@@ -259,17 +282,37 @@ impl GitAuthors {
             return Ok(page);
         };
         let authors = self.sorted(blame, true);
-        let site_authors = self.sorted(&index.site, false);
         page.variables.insert(
             "git_page_authors".into(),
             Dynamic::String(self.page_summary(&authors, blame.total)),
         );
         page.variables.insert(
             "git_site_authors".into(),
-            Dynamic::String(self.site_summary(&site_authors, index.site.total)),
+            index.site_summary.clone().expect("site summary"),
         );
         let page_info = Self::info(&authors, blame, &index.site)?;
-        let site_info = Self::info(&site_authors, blame, &index.site)?;
+        let local_authors: Vec<_> = index
+            .site_info
+            .iter()
+            .filter(|(email, _)| blame.authors.contains_key(email))
+            .map(|(email, _)| &index.site.authors[email])
+            .collect();
+        let local_info = Self::info(&local_authors, blame, &index.site)?;
+        let local_info: BTreeMap<_, _> = local_authors
+            .iter()
+            .map(|author| &author.email)
+            .zip(local_info)
+            .collect();
+        let site_info = index
+            .site_info
+            .iter()
+            .map(|(email, shared)| {
+                local_info
+                    .get(email)
+                    .cloned()
+                    .unwrap_or_else(|| shared.clone())
+            })
+            .collect();
         page.variables.insert(
             "git_info".into(),
             Dynamic::Map(BTreeMap::from([

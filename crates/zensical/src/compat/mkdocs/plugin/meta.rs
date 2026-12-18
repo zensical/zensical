@@ -408,6 +408,7 @@ fn scalar_kind(value: &Dynamic) -> u8 {
         Dynamic::Bool(_) => 2,
         Dynamic::Integer(_) => 3,
         Dynamic::Float(_) => 4,
+        Dynamic::Shared(value) => scalar_kind(value),
         Dynamic::List(_) | Dynamic::Map(_) => unreachable!("nested value"),
     }
 }

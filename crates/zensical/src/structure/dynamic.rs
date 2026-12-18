@@ -33,6 +33,7 @@ use pyo3::{Borrowed, FromPyObject, PyErr};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 mod float;
 
@@ -66,6 +67,9 @@ pub enum Dynamic {
     List(Vec<Dynamic>),
     /// Map value.
     Map(BTreeMap<String, Dynamic>),
+    /// Shared value, serialized identically to its contents.
+    #[serde(skip_deserializing)]
+    Shared(Arc<Dynamic>),
 }
 
 // ----------------------------------------------------------------------------
@@ -110,6 +114,7 @@ impl fmt::Display for Dynamic {
                 let values: Vec<String> = iter.collect();
                 write!(f, "{{{}}}", values.join(", "))
             }
+            Dynamic::Shared(value) => write!(f, "{value}"),
         }
     }
 }
@@ -147,6 +152,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Dynamic {
 #[cfg(test)]
 mod tests {
     use super::Dynamic;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     #[test]
     fn null_round_trips_through_json() {
@@ -156,5 +163,25 @@ mod tests {
             serde_json::from_str::<Dynamic>(&data).unwrap(),
             Dynamic::Null
         );
+    }
+
+    #[test]
+    fn shared_values_serialize_like_their_contents() {
+        let value = Dynamic::Map(BTreeMap::from([(
+            "lines".into(),
+            Dynamic::Integer(0),
+        )]));
+        let shared = Dynamic::Shared(Arc::new(value.clone()));
+        let clone = shared.clone();
+        assert_eq!(
+            serde_json::to_value(&shared).unwrap(),
+            serde_json::to_value(&value).unwrap()
+        );
+        let (Dynamic::Shared(original), Dynamic::Shared(clone)) =
+            (shared, clone)
+        else {
+            panic!("expected shared values");
+        };
+        assert!(Arc::ptr_eq(&original, &clone));
     }
 }

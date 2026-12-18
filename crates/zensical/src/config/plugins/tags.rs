@@ -819,6 +819,7 @@ pub fn python_scalar(value: &Dynamic) -> Option<String> {
         Dynamic::Bool(value) => Some(python_bool(*value).into()),
         Dynamic::Integer(value) => Some(value.to_string()),
         Dynamic::Float(value) => Some(python_float(value.get())),
+        Dynamic::Shared(value) => python_scalar(value),
         Dynamic::Null | Dynamic::List(_) | Dynamic::Map(_) => None,
     }
 }

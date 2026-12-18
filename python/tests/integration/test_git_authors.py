@@ -221,6 +221,8 @@ def test_empty_lines_ignored_authors_sorting_and_threshold(
     ]
     assert info(html)["page_authors"][0]["contribution"] == "75.0%"
     assert len(info(html)["site_authors"]) == 2
+    assert info(html)["site_authors"][1]["lines"] == 1
+    assert info(html)["site_authors"][1]["contribution"] == "25.0%"
 
     html = build(
         tmp_path,
