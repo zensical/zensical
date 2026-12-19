@@ -1948,6 +1948,41 @@ class TestMath:
         assert text(md, links[0].text) == b"before"
         assert text(md, links[0].href) == b"href"
 
+    @pytest.mark.parametrize(
+        "md",
+        [
+            pytest.param(b"Use $$.\n\n[text](href)\n\n$$", id="lf"),
+            pytest.param(b"Use $$.\r\n\r\n[text](href)\r\n\r\n$$", id="crlf"),
+            pytest.param(b"Use $$.\n  \n[text](href)\n\n$$", id="whitespace"),
+            pytest.param(b"Use \\[.\n\n[text](href)\n\n\\]", id="brackets"),
+        ],
+    )
+    def test_no_math_block_across_blank_line(self, md: bytes) -> None:
+        refs = collect(md)
+        assert len(refs) == 1
+
+        links = links_only(refs)
+        assert len(links) == 1
+        assert text(md, links[0].text) == b"text"
+
+    def test_no_math_block_into_fenced_code(self) -> None:
+        md = (
+            b"Use $$ for display math.\n"
+            b"\n"
+            b"```markdown\n"
+            b"$$x$$\n"
+            b"![Example](example.png)\n"
+            b"```\n"
+            b"\n"
+            b"![Real](real.png)\n"
+        )
+        refs = collect(md)
+        assert len(refs) == 1
+
+        links = links_only(refs)
+        assert len(links) == 1
+        assert text(md, links[0].href) == b"real.png"
+
     def test_no_math(self) -> None:
         md = b"1.000$"
         refs = collect(md)

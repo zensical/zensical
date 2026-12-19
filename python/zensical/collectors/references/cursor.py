@@ -1193,8 +1193,16 @@ def _scan_math(
     # Consume opening delimiter and scan for closing delimiter
     start += 2
     while start < cursor.end:
-        if not multiline and cursor.data[start] in (_CR, _NL):
-            return None
+        if cursor.data[start] in (_CR, _NL):
+            if not multiline:
+                return None
+
+            # Math blocks end at a blank line, as Python Markdown splits blocks
+            # there, so a stray delimiter can't swallow the following blocks
+            start = _skip_line(cursor, start)
+            if start < cursor.end and _is_blank_line(cursor, start):
+                return None
+            continue
 
         # Consume closing delimiter and return if we found it
         if cursor.data[start : start + 2] == closing:
