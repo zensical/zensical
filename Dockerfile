@@ -74,9 +74,11 @@ FROM base AS runtime
 # Refresh this stage in CI so OS updates leave the compiler cache intact.
 RUN apk upgrade --no-cache -a \
     && apk add --no-cache \
+        'busybox>=1.37.0-r34' \
         'libcrypto3>=3.5.9-r1' \
         'libssl3>=3.5.9-r1' \
         libgcc \
+        'sqlite-libs>=3.54.1-r1' \
         tini
 
 # -----------------------------------------------------------------------------
