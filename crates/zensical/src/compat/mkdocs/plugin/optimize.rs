@@ -89,26 +89,24 @@ impl Drop for Permit<'_> {
 }
 
 impl Optimize {
-    /// Enabled optimization instances are resolved outside serve mode.
-    pub fn new(config: &Config, serve: bool) -> Self {
+    /// Resolve enabled optimization instances in configuration order.
+    pub fn new(config: &Config) -> Self {
         let mut instances = Vec::new();
-        if !serve {
-            for entry in &config.project.plugins.optimize.config {
-                if entry.config.enabled && entry.config.optimize {
-                    instances.push(Instance {
-                        name: entry.name.clone(),
-                        cache: config
-                            .project
-                            .root_dir
-                            .join(&entry.config.cache_dir),
-                        config: entry.config.clone(),
-                        limit: Arc::new(Limit {
-                            maximum: entry.config.concurrency,
-                            active: Mutex::new(0),
-                            available: Condvar::new(),
-                        }),
-                    });
-                }
+        for entry in &config.project.plugins.optimize.config {
+            if entry.config.enabled && entry.config.optimize {
+                instances.push(Instance {
+                    name: entry.name.clone(),
+                    cache: config
+                        .project
+                        .root_dir
+                        .join(&entry.config.cache_dir),
+                    config: entry.config.clone(),
+                    limit: Arc::new(Limit {
+                        maximum: entry.config.concurrency,
+                        active: Mutex::new(0),
+                        available: Condvar::new(),
+                    }),
+                });
             }
         }
         Self {
@@ -175,25 +173,31 @@ impl Optimize {
         Ok(bytes)
     }
 
-    /// Total savings are reported once after a successful build.
-    pub fn report(&self) -> Result<()> {
-        let gains = self
+    /// Report savings and reset per-image tracking for the next build.
+    pub fn report(&self, incremental: bool) -> Result<()> {
+        let mut gains = self
             .gains
             .lock()
             .map_err(|_| anyhow!("optimization statistics were poisoned"))?;
         for (index, instance) in self.instances.iter().enumerate() {
             if instance.config.print_gain_summary {
-                let gain: usize = gains
+                let mut savings = gains
                     .iter()
                     .filter(|((id, _), _)| *id == index)
                     .map(|(_, gain)| gain)
-                    .sum();
+                    .peekable();
+                // Skip instances that processed no images during a live edit.
+                if incremental && savings.peek().is_none() {
+                    continue;
+                }
+                let gain: usize = savings.sum();
                 eprintln!(
                     "INFO -  [{}] Total savings: {gain} bytes",
                     instance.name
                 );
             }
         }
+        gains.clear();
         Ok(())
     }
 }

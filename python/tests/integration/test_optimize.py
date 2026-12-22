@@ -302,9 +302,12 @@ def test_gain_reporting_can_be_disabled(
     assert "[optimize]" not in capfd.readouterr().err
 
 
-def test_serve_copies_images_without_encoding(tmp_path: Path) -> None:
+def test_serve_optimizes_images_and_reports_each_change(tmp_path: Path) -> None:
     config = _project(tmp_path)
-    (tmp_path / "docs" / "images" / "photo.jpg").write_bytes(b"invalid JPEG")
+    source = tmp_path / "docs" / "images" / "photo.jpg"
+    output = tmp_path / "site" / "images" / "photo.jpg"
+    original = _photo(source)
+
     log = tmp_path / "serve.log"
     with log.open("w") as stream:
         process = subprocess.Popen(  # noqa: S603
@@ -322,12 +325,40 @@ def test_serve_copies_images_without_encoding(tmp_path: Path) -> None:
             stderr=stream,
         )
     try:
-        output = tmp_path / "site" / "images" / "photo.jpg"
+        # The initial preview should already contain the optimized JPEG.
+        wait_for_serve(output.is_file, process, log.read_text)
+
+        first = output.read_bytes()
+        first_gain = len(original) - len(first)
+        assert first_gain > 0
+        assert _jpeg_frame(output) == (128, 96, True)
+
+        # A Markdown-only edit should leave the optimization log alone.
+        page = tmp_path / "site" / "index.html"
+        (tmp_path / "docs" / "index.md").write_text("# Edited\n")
         wait_for_serve(
-            lambda: output.read_bytes() == b"invalid JPEG",
+            lambda: "Edited" in page.read_text(), process, log.read_text
+        )
+
+        # Replace the image at the same path while the server is running.
+        replacement = _photo(source, "alternate.jpg")
+        wait_for_serve(
+            lambda: log.read_text().count("Total savings:") >= 2,
             process,
             log.read_text,
         )
+
+        second = output.read_bytes()
+        second_gain = len(replacement) - len(second)
+        assert second != first
+        assert second_gain > 0
+
+        # Each build reports the savings for its own version of the image.
+        report = log.read_text()
+        assert report.count("Total savings:") == 2
+        for gain in (first_gain, second_gain):
+            assert f"images/photo.jpg: saved {gain} bytes" in report
+            assert f"Total savings: {gain} bytes" in report
     finally:
         process.terminate()
         process.wait(timeout=10)
