@@ -191,7 +191,9 @@ impl Visitor for Links<'_> {
             }
             CallbackEvent::AttributeName { name } => {
                 self.attribute = match *name {
-                    b"href" | b"src" | b"data-mathjax-url" => Attribute::Url,
+                    b"href" | b"src" | b"poster" | b"data-mathjax-url" => {
+                        Attribute::Url
+                    }
                     b"srcset" => Attribute::Srcset,
                     _ => Attribute::Other,
                 };
@@ -380,6 +382,7 @@ mod tests {
             r#"<a HREF = "target.md?view=1&amp;sort=2#part" title="unchanged">Target</a>"#,
             r#"<img SRC=assets/image.svg />"#,
             r#"<img src=é.png>"#,
+            r#"<video poster="assets/poster.svg"></video>"#,
             r#"<script src = 'app.js'>const s = 'src="ignored.js"';</script>"#,
             r#"<style>/* href="ignored.md" */</style></div>"#,
         );
@@ -393,6 +396,7 @@ mod tests {
                 .replace("\"target.md?view=1", "\"../target/?view=1")
                 .replace("SRC=assets/image.svg", "SRC=../assets/image.svg")
                 .replace("src=é.png", "src=../é.png")
+                .replace("assets/poster.svg", "../assets/poster.svg")
                 .replace("src = 'app.js'", "src = '../app.js'")
         );
     }
