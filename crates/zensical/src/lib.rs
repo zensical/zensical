@@ -233,8 +233,7 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
     let meta = meta::Meta::new(&config);
 
     // Create workflow runner and acquire its source input
-    let optimize =
-        optimize::Optimize::new(&config, matches!(&mode, Mode::Serve(_, _)));
+    let optimize = optimize::Optimize::new(&config);
     let workflow = create_workflow(
         &config,
         strict,
@@ -301,10 +300,21 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
     });
     let mut snippets = BTreeMap::new();
 
+    let finalize = |incremental| {
+        if let Some(plugin) = &config.project.plugins.jupyter {
+            jupyter::finalize(plugin, config.docs_root().as_path())
+                .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+        }
+        optimize
+            .report(incremental)
+            .map_err(|error| PyRuntimeError::new_err(format!("{error:#}")))
+    };
+
     // Start the event loop. Each debounced watcher batch is admitted as one
     // source revision and fully settled before the next batch is accepted.
     println!("Build started");
     let time = Instant::now();
+    let mut incremental = false;
     loop {
         match watcher.receive(Duration::from_millis(100))? {
             Some(Message::Batch(Batch {
@@ -397,24 +407,16 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
                     })?;
                     report_failures(&runner)?;
                 }
-                if serve && let Some(plugin) = &config.project.plugins.jupyter {
-                    jupyter::finalize(plugin, config.docs_root().as_path())
-                        .map_err(|err| {
-                            PyRuntimeError::new_err(err.to_string())
-                        })?;
+                // Serve keeps the watcher open. Finish the initial build after
+                // discovery, then finish each batch of edits separately.
+                if serve && (discovered || incremental) {
+                    finalize(incremental)?;
+                    incremental = true;
                 }
             }
             None => {}
             Some(Message::Finished) => {
-                if let Some(plugin) = &config.project.plugins.jupyter {
-                    jupyter::finalize(plugin, config.docs_root().as_path())
-                        .map_err(|err| {
-                            PyRuntimeError::new_err(err.to_string())
-                        })?;
-                }
-                optimize.report().map_err(|error| {
-                    PyRuntimeError::new_err(format!("{error:#}"))
-                })?;
+                finalize(false)?;
                 let elapsed = time.elapsed().as_secs_f32();
                 println!("Build finished in {elapsed:.2}s");
                 break;
