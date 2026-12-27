@@ -188,4 +188,10 @@ mod tests {
         let uri = Uri::from("/test&test/page/");
         assert_eq!(uri.to_string(), "/test%26test/page/");
     }
+
+    #[test]
+    fn path_tildes_must_not_be_percent_encoded() {
+        let uri = Uri::from("/test~test/page/");
+        assert_eq!(uri.to_string(), "/test~test/page/");
+    }
 }

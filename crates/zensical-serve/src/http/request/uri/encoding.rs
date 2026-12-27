@@ -37,7 +37,7 @@ use std::borrow::Cow;
 const SET: &AsciiSet = &percent_encoding::CONTROLS
     .add(b' ').add(b'"').add(b'#').add(b'%').add(b'&').add(b'<').add(b'>')
     .add(b'[').add(b']').add(b'^').add(b'`').add(b'{').add(b'|').add(b'}')
-    .add(b'?').add(b'~');
+    .add(b'?');
 
 // ----------------------------------------------------------------------------
 // Functions
