@@ -152,6 +152,8 @@ pub struct Page {
     /// Immutable page data.
     #[serde(flatten)]
     data: Arc<PageData>,
+    /// Whether this page is the site's top-level index in navigation.
+    pub is_homepage: bool,
     /// Ancestor pages.
     pub ancestors: Vec<NavigationItem>,
     /// Previous page.
@@ -395,6 +397,7 @@ impl Page {
                 properties: BTreeMap::new(),
                 markdown,
             }),
+            is_homepage: false,
             ancestors: Vec::new(),
             previous_page: None,
             next_page: None,
@@ -496,6 +499,7 @@ impl Page {
 
     /// Adds module-derived template context to a page-render cache key.
     pub fn hash_derived_template_context<H: Hasher>(&self, state: &mut H) {
+        self.is_homepage.hash(state);
         self.template_variables.hash(state);
         self.properties.hash(state);
         self.navigation_url.hash(state);
@@ -786,6 +790,7 @@ mod tests {
                 properties: BTreeMap::new(),
                 markdown,
             }),
+            is_homepage: true,
             ancestors: Vec::new(),
             previous_page: None,
             next_page: None,

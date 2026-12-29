@@ -388,11 +388,7 @@ impl Main {
         );
         let nav = resolution
             .map(|value: &NavigationResolution| value.navigation.clone());
-        // MkDocs assigns configured navigation titles when constructing Page
-        // objects, before metadata and Markdown fallbacks are evaluated. Our
-        // navigation is resolved later, so apply that highest-precedence title
-        // once the complete navigation is available.
-        let rendered_page = apply_navigation_titles(&provisional, &resolution);
+        let rendered_page = apply_navigation(&provisional, &resolution);
         let rendered_page = apply_blog(&rendered_page, &blog_patches);
         let notebooks = self
             .config
@@ -692,14 +688,18 @@ fn autorefs_backlink_input(rendered: &RenderedPage) -> autorefs::BacklinkInput {
 
 // ----------------------------------------------------------------------------
 
-/// Applies explicit navigation titles to their pages.
-fn apply_navigation_titles(
+/// Applies the homepage flag and explicit titles from resolved navigation.
+fn apply_navigation(
     pages: &Stream<Id, RenderedPage>,
     resolution: &Signal<Id, NavigationResolution>,
 ) -> Stream<Id, RenderedPage> {
     pages.product(resolution).map(
         |rendered: &RenderedPage, resolution: &NavigationResolution| {
             let mut rendered = rendered.clone();
+            let homepage = resolution.navigation.homepage.as_ref();
+            rendered.page.is_homepage = homepage.is_some_and(|item| {
+                item.url.as_deref() == Some(&rendered.page.url)
+            });
             if let Some(title) = resolution.title(rendered.page.source()) {
                 rendered.page.apply_navigation_title(title);
             }
