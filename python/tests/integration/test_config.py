@@ -445,6 +445,73 @@ def test_first_navigation_occurrence_owns_page_title(
     assert (tmp_path / "site" / "index.html").read_text() == expected
 
 
+@pytest.mark.parametrize("source", ["index.md", "README.md"])
+@pytest.mark.parametrize("directory_urls", [True, False])
+def test_homepage_title_and_template_flag(
+    tmp_path: Path, source: str, directory_urls: bool
+) -> None:
+    # Both root index names can also occur inside a section.
+    config = _make_yml_project(
+        tmp_path,
+        yml_extra=(
+            f"  custom_dir: overrides\nuse_directory_urls: {directory_urls}"
+        ),
+    )
+    docs = tmp_path / "docs"
+    (docs / "index.md").rename(docs / source)
+    (docs / "guide").mkdir()
+    (docs / "guide" / source).write_text("# Guide\n", encoding="utf-8")
+    custom = _make_custom_dir(tmp_path)
+    (custom / "main.html").write_text(
+        '{% extends "base.html" %}\n'
+        "{% block htmltitle %}{{ super() }}"
+        '<meta name="homepage" content="{{ page.is_homepage }}">'
+        "{% endblock %}",
+        encoding="utf-8",
+    )
+
+    _build(config)
+
+    # Only the root page suppresses its heading in the browser title.
+    home = (tmp_path / "site/index.html").read_text()
+    assert "<title>Test</title>" in home
+    assert '<meta name="homepage" content="True">' in home
+    guide = (tmp_path / "site/guide/index.html").read_text()
+    assert "<title>Guide - Test</title>" in guide
+    assert '<meta name="homepage" content="False">' in guide
+
+
+def test_homepage_front_matter_title_takes_precedence(tmp_path: Path) -> None:
+    # An explicit title overrides the homepage's heading.
+    config = _make_toml_project(tmp_path)
+    (tmp_path / "docs/index.md").write_text(
+        "---\ntitle: Welcome\n---\n# Hello\n", encoding="utf-8"
+    )
+
+    _build(config)
+
+    assert (
+        "<title>Welcome - Test</title>"
+        in (tmp_path / "site/index.html").read_text()
+    )
+
+
+def test_root_index_inside_navigation_section_keeps_page_title(
+    tmp_path: Path,
+) -> None:
+    # MkDocs only treats the root index as the homepage at the top level.
+    config = _make_yml_project(
+        tmp_path, yml_extra="nav:\n  - Section:\n      - Home: index.md"
+    )
+
+    _build(config)
+
+    assert (
+        "<title>Home - Test</title>"
+        in (tmp_path / "site/index.html").read_text()
+    )
+
+
 def test_only_root_index_page_becomes_navigation_homepage(
     tmp_path: Path,
 ) -> None:

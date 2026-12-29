@@ -325,13 +325,7 @@ fn template_context(
     project: &Project, page: &Page, options: &BTreeMap<String, Dynamic>,
     image: Option<ImageContext<'_>>,
 ) -> Result<Value> {
-    let is_homepage = page.source().parent().is_none()
-        && matches!(page.source().file_name(), "index.md" | "README.md");
-    let mut page_value = serde_json::to_value(page)?;
-    let page_map = page_value
-        .as_object_mut()
-        .context("serialized page must be a mapping")?;
-    page_map.insert("is_homepage".into(), serde_json::Value::Bool(is_homepage));
+    let page_value = serde_json::to_value(page)?;
     let mut config = serde_json::to_value(project)?;
     if !project.theme.font_explicit {
         config["theme"]["font"] = serde_json::Value::Null;
