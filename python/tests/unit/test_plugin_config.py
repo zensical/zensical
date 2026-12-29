@@ -409,6 +409,17 @@ def test_rss_instances_keep_defaults_and_validate_output_names() -> None:
     assert configured["rss"]["config"][0]["config"]["enabled"]
 
 
+def test_rss_rejects_invalid_timezone() -> None:
+    # The error should identify both the setting and the misspelled zone.
+    config = {"rss": {"date_from_meta": {"default_timezone": "Europe/Pariss"}}}
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r"rss date_from_meta\.default_timezone.*Europe/Pariss",
+    ):
+        _convert_plugins(config)
+
+
 def test_preserves_zensical_plugin_options() -> None:
     plugins = _convert_plugins(
         {

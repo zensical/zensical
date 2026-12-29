@@ -40,7 +40,6 @@ from pathlib import Path
 from string import Formatter
 from typing import IO, TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from click import ClickException
@@ -66,6 +65,7 @@ from zensical.extensions.markdownextradata import (
 from zensical.extensions.media import MediaExtension
 from zensical.extensions.mkdocstrings import MkdocstringsExtension
 from zensical.extensions.table_reader import TABLE_READERS, TableReaderExtension
+from zensical.zensical import _validate_timezone
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -2144,10 +2144,15 @@ def _normalize_rss(raw: dict[str, Any]) -> dict[str, Any]:
         datetime.strptime(  # noqa: DTZ007 - validates only a clock time
             rss["date_from_meta"]["default_time"], "%H:%M"
         )
-        ZoneInfo(rss["date_from_meta"]["default_timezone"])
-    except (ValueError, ZoneInfoNotFoundError) as error:
+    except ValueError as error:
         raise ConfigurationError(
             f"invalid rss date_from_meta: {error}"
+        ) from error
+    try:
+        _validate_timezone(rss["date_from_meta"]["default_timezone"])
+    except ValueError as error:
+        raise ConfigurationError(
+            f"invalid rss date_from_meta.default_timezone: {error}"
         ) from error
     filenames = rss.get("feeds_filenames") or {}
     if not isinstance(filenames, dict):

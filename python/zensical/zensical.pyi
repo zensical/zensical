@@ -31,6 +31,9 @@ def build(config_file: str, options: dict) -> None:
 def serve(config_file: str, options: dict) -> None:
     """Builds and serves the project."""
 
+def _validate_timezone(zone: str) -> None:
+    """Checks a time zone against the database used for date conversion."""
+
 def version() -> str:
     """Returns the current version."""
 
