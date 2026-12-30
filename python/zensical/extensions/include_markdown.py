@@ -104,6 +104,7 @@ class IncludeMarkdownPreprocessor(SnippetPreprocessor):
         super().__init__(snippets, md)
         self.md = md
         self.config = config
+        self.snippet_path: str | None = None
         names = {
             "include": "include",
             "include-markdown": "include-markdown",
@@ -198,6 +199,11 @@ class IncludeMarkdownPreprocessor(SnippetPreprocessor):
 
         return self.tags.sub(replace, text).split("\n")
 
+    def get_snippet_path(self, path: str) -> str | None:
+        """Remember the local file that Snippets is about to parse."""
+        self.snippet_path = super().get_snippet_path(path)
+        return self.snippet_path
+
     def parse_snippets(
         self,
         lines: list[str],
@@ -206,8 +212,11 @@ class IncludeMarkdownPreprocessor(SnippetPreprocessor):
         is_section: bool = False,  # noqa: FBT002
     ) -> list[str]:
         """Translate nested tags and delegate file inclusion to Snippets."""
+        # As of PyMdown 14.1, local files are identified by device and inode
+        # instead of their path, which is needed to resolve relative tags.
+        source = self.snippet_path if file_name and not is_url else file_name
         return super().parse_snippets(
-            self.translate_tags(lines, file_name, is_url),
+            self.translate_tags(lines, source, is_url),
             file_name,
             is_url,
             is_section,
