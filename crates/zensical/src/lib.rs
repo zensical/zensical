@@ -31,7 +31,8 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use crossbeam::channel::unbounded;
-use pyo3::exceptions::PyRuntimeError;
+use jiff::tz::TimeZone;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::types::{PyModule, PyModuleMethods};
 use pyo3::{
     pyfunction, pymodule, wrap_pyfunction, Bound, FromPyObject, PyResult,
@@ -484,6 +485,14 @@ fn serve(
     })
 }
 
+/// Checks a time zone against the database used for date conversion.
+#[pyfunction]
+fn _validate_timezone(zone: &str) -> PyResult<()> {
+    TimeZone::get(zone)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(())
+}
+
 /// Returns the current version.
 #[pyfunction]
 fn version() -> String {
@@ -497,6 +506,7 @@ fn version() -> String {
 fn zensical(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
+    m.add_function(wrap_pyfunction!(_validate_timezone, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     Ok(())
 }
