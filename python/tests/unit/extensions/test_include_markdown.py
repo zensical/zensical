@@ -204,6 +204,27 @@ def test_nested_includes_resolve_from_each_source(tmp_path: Path) -> None:
     assert html == native.convert('--8<-- "shared/outer.md:1"')
 
 
+def test_nested_includes_do_not_depend_on_file_identifiers(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "docs" / "shared").mkdir(parents=True)
+    outer = tmp_path / "docs" / "shared" / "outer.md"
+    outer.write_text('{% include-markdown "./inner.md" %}', encoding="utf-8")
+    (tmp_path / "docs" / "shared" / "inner.md").write_text(
+        "Nested", encoding="utf-8"
+    )
+    md = _markdown(tmp_path)
+    md.convert("Page")
+    snippets = md.preprocessors["snippet"]
+    assert isinstance(snippets, SnippetPreprocessor)
+
+    # As of PyMdown 14.1, the second argument is no longer the path of the file.
+    assert snippets.get_snippet_path(str(outer)) == str(outer)
+    lines = outer.read_text(encoding="utf-8").splitlines()
+
+    assert snippets.parse_snippets(lines, "identifier") == ["Nested"]
+
+
 def test_repeated_and_circular_includes(tmp_path: Path) -> None:
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "shared.md").write_text(
