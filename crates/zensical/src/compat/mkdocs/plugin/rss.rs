@@ -46,7 +46,7 @@ use super::git as repository;
 mod date;
 mod feed;
 
-use super::autorefs;
+use super::{autorefs, social};
 use date::{git_dates, resolve, Stamp};
 
 // ----------------------------------------------------------------------------
@@ -78,6 +78,8 @@ struct Instance {
 struct Entry {
     /// Final page and its metadata.
     page: Page,
+    /// Generated card available to this feed instance.
+    card: Option<social::CardInfo>,
     /// Creation date, or the current feed build time.
     created: Option<Stamp>,
     /// Update date, or the current feed build time.
@@ -91,6 +93,8 @@ pub struct Input {
     pub page: Page,
     /// References collected when rendering the page's Markdown.
     pub references: Arc<autorefs::References>,
+    /// Generated social card for this page.
+    pub card: Option<social::CardInfo>,
 }
 
 /// A seed keeps an empty feed alive when no pages match.
@@ -272,6 +276,14 @@ impl Rss {
                                 instance: index,
                                 entry: Some(Entry {
                                     page: page.clone(),
+                                    card: if instance
+                                        .config
+                                        .use_material_social_cards
+                                    {
+                                        input.card.clone()
+                                    } else {
+                                        None
+                                    },
                                     created,
                                     updated,
                                 }),

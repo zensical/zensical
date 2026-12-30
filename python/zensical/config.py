@@ -2177,8 +2177,6 @@ def _normalize_rss(raw: dict[str, Any]) -> dict[str, Any]:
             or any(part in ("", ".", "..") for part in filename.split("/"))
         ):
             raise ConfigurationError(f"invalid rss feed filename: {filename}")
-    # Accept the upstream option until native social metadata is available.
-    rss.pop("use_material_social_cards")
     return rss
 
 

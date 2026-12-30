@@ -440,21 +440,25 @@ impl Main {
         });
         let mkdocstrings = mkdocstrings::Mkdocstrings::new(&self.config);
         mkdocstrings.setup(mkdocstrings::Dependencies { navigation: &nav });
-        let rss_documents =
-            rendered_page.map(|rendered: &RenderedPage| rss::Input {
-                page: rendered.page.clone(),
-                references: rendered.html.autorefs.clone(),
+        let social = social::Social::new(&self.config, self.serve, self.strict);
+        let social_metadata = social.setup(social::Dependencies {
+            pages: &page,
+            sources: &sources,
+        });
+        let rss_documents = (rendered_page.clone(), social_metadata.clone())
+            .join()
+            .map(|(rendered, social): &(RenderedPage, social::Metadata)| {
+                rss::Input {
+                    page: rendered.page.clone(),
+                    references: rendered.html.autorefs.clone(),
+                    card: social.card.clone(),
+                }
             });
         let rss_artifacts = rss::Rss::new(&self.config).setup(
             &rss_documents,
             &autorefs,
             &configuration,
         );
-        let social = social::Social::new(&self.config, self.serve, self.strict);
-        let social_metadata = social.setup(social::Dependencies {
-            pages: &page,
-            sources: &sources,
-        });
         let llmstxt_documents =
             rendered_page.filter_map(|rendered: &RenderedPage| {
                 rendered

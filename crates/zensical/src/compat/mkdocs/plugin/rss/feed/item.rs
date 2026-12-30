@@ -190,7 +190,7 @@ pub fn categories(entry: &Entry, settings: &RssPluginConfig) -> Vec<String> {
     values
 }
 
-/// Resolves a page image or illustration.
+/// Resolves a page image, illustration, or generated social card.
 pub fn image(
     entry: &Entry, docs: &SourceRoot, base: Option<&str>,
 ) -> Option<Image> {
@@ -199,7 +199,14 @@ pub fn image(
         .meta
         .get("image")
         .or_else(|| entry.page.meta.get("illustration"));
-    let value = value?;
+    let Some(value) = value else {
+        let card = entry.card.as_ref()?;
+        return Some(Image {
+            url: card.url.clone(),
+            mime: Some("image/png".into()),
+            size: Some(card.size),
+        });
+    };
     let Dynamic::String(value) = value else {
         return None;
     };
