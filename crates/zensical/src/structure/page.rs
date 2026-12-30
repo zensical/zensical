@@ -712,7 +712,7 @@ fn route_url(destination: &SitePath, use_directory_urls: bool) -> String {
     } else {
         destination.as_str()
     };
-    Uri::from(url).to_string()
+    Uri::from_parts(url, "").to_string()
 }
 
 /// URL references are resolved with `fluent-uri`.
@@ -840,6 +840,9 @@ mod tests {
         let cases = [
             ("100%/index.html", true, "100%25/"),
             ("100%.html", false, "100%25.html"),
+            ("a%2Db/index.html", true, "a%252Db/"),
+            ("a%2Fb.html", false, "a%252Fb.html"),
+            ("a?b/index.html", true, "a%3Fb/"),
             ("café/index.html", true, "caf%C3%A9/"),
             ("myindex/index.html", true, "myindex/"),
         ];
