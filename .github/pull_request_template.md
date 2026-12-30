@@ -29,7 +29,7 @@
 <!-- Confirm completed steps. Explain any item that does not apply. -->
 
 - [ ] I have followed the [pull request guide] and kept this change focused
-- [ ] This is a small, self-contained fix, or the scope and approach were agreed in the linked issue
+- [ ] The scope and approach were agreed in the linked issue
 - [ ] I have added or updated tests and documentation where relevant
 - [ ] I have recorded the checks performed and any remaining validation above
 - [ ] I have [cryptographically signed] each commit and included a `Signed-off-by` trailer, accepting the [DCO]
