@@ -743,7 +743,9 @@ pub(super) fn lower_slug(callable: Callable) -> Result<String, String> {
             let case = keyword_string(&callable, "case", "lower")?;
             let normalize = keyword_string(&callable, "normalize", "NFC")?;
             let percent = keyword_bool(&callable, "percent_encode", false)?;
-            let supported = ["case", "normalize", "percent_encode"];
+            let keep_marks = keyword_bool(&callable, "keep_marks", false)?;
+            let supported =
+                ["case", "normalize", "percent_encode", "keep_marks"];
             if callable
                 .keywords
                 .keys()
@@ -755,6 +757,11 @@ pub(super) fn lower_slug(callable: Callable) -> Result<String, String> {
                 return Err(
                     "only NFC, non-percent-encoded pymdownx slugs are supported"
                         .into(),
+                );
+            }
+            if keep_marks {
+                return Err(
+                    "pymdownx slugs with 'keep_marks' are not supported".into(),
                 );
             }
             match case.as_str() {
@@ -860,7 +867,39 @@ fn configuration_error(path: &str, reason: &str) -> PyErr {
 mod tests {
     use crate::structure::dynamic::Dynamic;
 
-    use super::python_scalar;
+    use super::{lower_slug, python_scalar, Callable};
+
+    /// Creates the callable returned by `pymdownx.slugs.slugify`.
+    fn pymdownx_slugify(keywords: &[(&str, Dynamic)]) -> Callable {
+        Callable {
+            name: "pymdownx.slugs._uslugify".into(),
+            keywords: keywords
+                .iter()
+                .map(|(name, value)| ((*name).into(), value.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn slug_accepts_pymdownx_keywords() {
+        // Since 14.1, `keep_marks` is always present, even if not configured
+        let callable = pymdownx_slugify(&[
+            ("case", Dynamic::String("lower".into())),
+            ("normalize", Dynamic::String("NFC".into())),
+            ("percent_encode", Dynamic::Bool(false)),
+            ("keep_marks", Dynamic::Bool(false)),
+        ]);
+        assert_eq!(lower_slug(callable).as_deref(), Ok("pymdownx:lower"));
+    }
+
+    #[test]
+    fn slug_rejects_keeping_marks() {
+        let callable = pymdownx_slugify(&[("keep_marks", Dynamic::Bool(true))]);
+        assert_eq!(
+            lower_slug(callable).unwrap_err(),
+            "pymdownx slugs with 'keep_marks' are not supported"
+        );
+    }
 
     #[test]
     fn scalar_names_match_python_spelling() {
