@@ -128,6 +128,35 @@ def _post(
     )
 
 
+@pytest.mark.parametrize(
+    "plugins", ["[]", "[{material/blog: {enabled: false}}]"]
+)
+def test_inactive_blog_preserves_ordinary_pages(
+    tmp_path: Path, plugins: str
+) -> None:
+    # A blog entry point and a draft post are ordinary pages without a blog.
+    config = _project(tmp_path)
+    config.write_text(
+        f"""\
+site_name: Test
+theme:
+  name: material
+  custom_dir: overrides
+plugins: {plugins}
+""",
+        encoding="utf-8",
+    )
+    _post(tmp_path, "draft.md", "Draft", "2026-09-04", draft=True)
+
+    zensical.build(str(config), _BUILD_OPTIONS)
+
+    # Both pages keep their source routes and use the ordinary page template.
+    blog = tmp_path / "site" / "blog"
+    assert (blog / "index.html").read_text("utf-8").startswith("Journal|blog/|")
+    post = blog / "posts" / "draft" / "index.html"
+    assert post.read_text("utf-8").startswith("Draft|blog/posts/draft/|")
+
+
 def test_posts_are_routed_from_dates_and_native_unicode_slugs(
     tmp_path: Path,
 ) -> None:

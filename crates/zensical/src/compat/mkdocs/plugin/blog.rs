@@ -250,13 +250,25 @@ impl Blog {
 
     /// Routes posts before Markdown rendering and preserves ordinary pages.
     pub fn setup(&self, dependencies: Dependencies<'_>) -> Output {
+        let documents = dependencies.documents;
+        if self.is_empty() {
+            // Skip the blog relations that would retain each Markdown body.
+            // Empty flat maps also avoid sending a removal per document.
+            let config = self.config.clone();
+            return Output {
+                pages: documents.map(move |document: &DocumentHeader| {
+                    PageDescriptor::source(&config, document.clone())
+                }),
+                posts: documents.flat_map(|_: &DocumentHeader| Vec::new()),
+                view_pages: documents.flat_map(|_: &DocumentHeader| Vec::new()),
+                views: documents.flat_map(|_: &DocumentHeader| Vec::new()),
+            };
+        }
+
         let blog = self.clone();
-        let classified =
-            dependencies
-                .documents
-                .map(move |document: &DocumentHeader| {
-                    blog.classify(document.clone())
-                });
+        let classified = documents.map(move |document: &DocumentHeader| {
+            blog.classify(document.clone())
+        });
         let pages = classified.filter_map(|item: &Classified| {
             item.post.is_none().then(|| item.page.clone()).flatten()
         });
@@ -275,7 +287,7 @@ impl Blog {
         );
         let post_pages = posts.map(|post: &PostDescriptor| post.page.clone());
         let pages = (pages, post_pages).coalesce();
-        let entrypoints = self.entrypoints(dependencies.documents);
+        let entrypoints = self.entrypoints(documents);
         let collection = collection::setup(
             &posts,
             self.instances.clone(),
@@ -314,11 +326,8 @@ impl Blog {
             },
         );
         let view_pages = (collection.pages, empty).coalesce();
-        let generated = self.generate_pages(
-            dependencies.documents,
-            &entrypoints,
-            &view_pages,
-        );
+        let generated =
+            self.generate_pages(documents, &entrypoints, &view_pages);
         let pages = (generated, pages).coalesce();
         Output {
             pages,
