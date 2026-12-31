@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
 use zrx::id::Id;
-use zrx::stream::{Change, Key};
+use zrx::stream::{self, Advance, Change, Key, Runner};
 
 mod compat;
 mod config;
@@ -355,32 +355,18 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
                     }
                 }
 
-                let mut revision = input
-                    .begin()
-                    .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
-                for (key, source) in dependents {
-                    revision
-                        .insert(key, Input::new(source, index.clone()))
-                        .map_err(|err| {
-                            PyRuntimeError::new_err(err.to_string())
-                        })?;
-                }
-                for change in changes {
-                    match change {
-                        Change::Insert(key, source) => revision
-                            .insert(key, Input::new(source, index.clone()))
-                            .map_err(|err| {
-                                PyRuntimeError::new_err(err.to_string())
-                            })?,
-                        Change::Remove(key) => {
-                            revision.remove(key).map_err(|err| {
-                                PyRuntimeError::new_err(err.to_string())
-                            })?;
-                        }
-                    }
-                }
-                input = revision
-                    .seal()
+                let dependents = dependents
+                    .into_iter()
+                    .map(|(key, source)| Change::Insert(key, source));
+                let changes =
+                    dependents.chain(changes).map(|change| match change {
+                        Change::Insert(key, source) => Change::Insert(
+                            key,
+                            Input::new(source, index.clone()),
+                        ),
+                        Change::Remove(key) => Change::Remove(key),
+                    });
+                input = submit_sources(&mut runner, input, changes)
                     .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
 
                 let _run = runner
@@ -438,8 +424,21 @@ fn run(config_file: &PathBuf, mode: Mode) -> PyResult<bool> {
     Ok(false)
 }
 
+/// Submits one source revision, draining the bounded input channel between
+/// batches because the runner and the writer share a thread.
+fn submit_sources(
+    runner: &mut Runner<Id>, input: stream::Input<Id, Input>,
+    mut changes: impl Iterator<Item = Change<Id, Input>>,
+) -> Result<stream::Input<Id, Input>, stream::Error> {
+    let mut revision = input.begin()?;
+    while revision.emit_from(&mut changes)? != 0 {
+        while !matches!(runner.advance()?, Advance::Idle) {}
+    }
+    revision.seal()
+}
+
 /// Returns the first unresolved operator failure owned by the workflow.
-fn report_failures(runner: &zrx::stream::Runner<Id>) -> PyResult<()> {
+fn report_failures(runner: &Runner<Id>) -> PyResult<()> {
     if let Some(failure) = unresolved_failures(runner).first() {
         return Err(PyRuntimeError::new_err(failure.clone()));
     }
@@ -447,7 +446,7 @@ fn report_failures(runner: &zrx::stream::Runner<Id>) -> PyResult<()> {
 }
 
 /// Formats unresolved operator failures owned by the workflow.
-fn unresolved_failures(runner: &zrx::stream::Runner<Id>) -> Vec<String> {
+fn unresolved_failures(runner: &Runner<Id>) -> Vec<String> {
     runner
         .errors()
         .iter()
@@ -518,11 +517,42 @@ fn zensical(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tempfile::tempdir;
     use zrx::id::Id;
-    use zrx::stream::Workflow;
+    use zrx::stream::{Change, Workflow};
 
-    use super::{clear_dir, unresolved_failures};
+    use super::{clear_dir, submit_sources, unresolved_failures, Input};
+
+    #[test]
+    fn large_source_batch_settles_as_one_revision() {
+        let processed = Arc::new(AtomicUsize::new(0));
+        let workflow = Workflow::<Id>::build(|workflow| {
+            let processed = processed.clone();
+            let sources = workflow.input::<Input>();
+            let output = sources.map(move |_: &Input| {
+                processed.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+            workflow.output(&output);
+        });
+        let mut runner = workflow.runner().unwrap();
+        let input = runner.input::<Input>().unwrap();
+        let index = Arc::new(super::meta::Index::default());
+        let count = 65_537;
+        let changes = (0..count).map(|i| {
+            let id: Id = format!("zri:file:::docs:{i}.txt:").parse().unwrap();
+            let path = std::path::PathBuf::from(id.location().as_ref());
+            let source = Input::new(path.into(), index.clone());
+            Change::Insert(id.into(), source)
+        });
+
+        let _input = submit_sources(&mut runner, input, changes).unwrap();
+        let run = runner.settle().unwrap();
+        assert_eq!(run.report().settlements().len(), 1);
+        assert_eq!(processed.load(Ordering::Relaxed), count);
+    }
 
     #[test]
     fn unresolved_operator_failures_are_returned_to_python() {
