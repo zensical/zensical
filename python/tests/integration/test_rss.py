@@ -123,6 +123,90 @@ plugins:
     assert (site / "rss.xsl").is_file()
 
 
+@pytest.mark.parametrize("use_cards", [True, False])
+def test_social_card_fallback(tmp_path: Path, use_cards: bool) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "logo.png").write_bytes(b"logo")
+    for title, metadata in {
+        "Home": "",
+        "Image": "image: logo.png\n",
+        "Illustration": "illustration: logo.png\n",
+        "Excluded": "social: {cards: false}\n",
+    }.items():
+        name = "index" if title == "Home" else title.lower()
+        (docs / f"{name}.md").write_text(
+            f"---\ndate: 2024-01-01\n{metadata}---\n# {title}\n",
+            encoding="utf-8",
+        )
+
+    # Use a local layout so rendering requires no external fonts or images.
+    layouts = tmp_path / "layouts"
+    layouts.mkdir()
+    (layouts / "plain.yml").write_text(
+        """tags:
+  og:image: "{{ image.url }}"
+size: { width: 320, height: 168 }
+layers:
+  - background: { color: "#123456" }
+""",
+        encoding="utf-8",
+    )
+    # Omitting the option exercises the upstream default.
+    option = "" if use_cards else "use_material_social_cards: false"
+    site = _build(
+        tmp_path,
+        f"""site_name: Feed test
+site_url: https://example.org/docs/
+plugins:
+  - social:
+      cards_layout: plain
+      cards_dir: thumbnails
+  - rss:
+      use_git: false
+      date_from_meta: {{as_creation: date, as_update: date}}
+      {option}
+""",
+    )
+
+    # The feed should use the same public URL as the page's social preview.
+    card_url = "https://example.org/docs/thumbnails/index.png"
+    assert f'property="og:image" content="{card_url}"' in (
+        site / "index.html"
+    ).read_text("utf-8")
+    card_size = (site / "thumbnails/index.png").stat().st_size
+    expected = {
+        "Home": (card_url, card_size) if use_cards else None,
+        "Image": ("https://example.org/docs/logo.png", 4),
+        "Illustration": ("https://example.org/docs/logo.png", 4),
+        "Excluded": None,
+    }
+
+    for kind in ("created", "updated"):
+        feed = json.loads((site / f"feed_json_{kind}.json").read_text("utf-8"))
+        images = {item["title"]: item["image"] for item in feed["items"]}
+        root = ET.parse(site / f"feed_rss_{kind}.xml").getroot()
+        enclosures = {
+            item.findtext("title"): item.find("enclosure")
+            for item in root.findall("./channel/item")
+        }
+
+        for title, image in expected.items():
+            enclosure = enclosures[title]
+            if image is None:
+                assert images[title] is None
+                assert enclosure is None
+            else:
+                url, size = image
+                assert images[title] == url
+                assert enclosure is not None
+                assert enclosure.attrib == {
+                    "url": url,
+                    "type": "image/png",
+                    "length": str(size),
+                }
+
+
 def test_multiple_instances_filter_and_retract_separate_feeds(
     tmp_path: Path,
 ) -> None:

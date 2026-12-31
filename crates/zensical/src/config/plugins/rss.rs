@@ -95,6 +95,8 @@ pub struct RssPluginConfig {
     pub use_git: bool,
     /// Enables Material blog author metadata.
     pub use_material_blog: bool,
+    /// Uses generated social cards when a page has no image or illustration.
+    pub use_material_social_cards: bool,
 }
 
 // ----------------------------------------------------------------------------

@@ -80,10 +80,19 @@ pub struct Dependencies<'a> {
 /// Social metadata derived for one page.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {
+    /// First generated card with a public URL.
+    pub card: Option<CardInfo>,
     /// Rendered social tags to inject into the page head.
     tags: Arc<[Tag]>,
     /// Revision of the rendered tags for page cache invalidation.
     hash: u64,
+}
+
+/// Public metadata for a generated PNG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardInfo {
+    pub url: String,
+    pub size: u64,
 }
 
 /// One enabled social plugin configuration and its rendering state.
@@ -142,8 +151,8 @@ struct Bundle {
     metadata: Metadata,
 }
 
-/// Instance key, generated card, and page metadata tags.
-type Generated = (Key<Id>, Card, Vec<Tag>);
+/// Instance key, generated card, public URL, and page metadata tags.
+type Generated = (Key<Id>, Card, Option<String>, Vec<Tag>);
 
 /// Content hash of one physical card dependency.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,18 +365,12 @@ impl Instance {
         let dependencies =
             self.renderer.dependency_revision(&prepared, &assets.0)?;
         let source = self.card(&prepared, &dependencies)?;
-        let tags = self
-            .project
-            .site_url
-            .as_ref()
-            .map(|site_url| {
-                let url = format!(
-                    "{}/{}",
-                    site_url.trim_end_matches('/'),
-                    path.as_str()
-                );
-                self.renderer.tags(&layout, page, &options, &url)
-            })
+        let url = self.project.site_url.as_ref().map(|site_url| {
+            format!("{}/{}", site_url.trim_end_matches('/'), path.as_str())
+        });
+        let tags = url
+            .as_deref()
+            .map(|url| self.renderer.tags(&layout, page, &options, url))
             .transpose()?
             .unwrap_or_default();
         let key = instance_key(self.id)?;
@@ -378,6 +381,7 @@ impl Instance {
                 path,
                 source,
             },
+            url,
             tags,
         ))
     }
@@ -532,12 +536,14 @@ fn render_page(
 ) -> Result<Bundle> {
     let mut cards = Vec::new();
     let mut tags = Vec::new();
+    let mut first_url = None;
     for instance in instances {
         if !instance.validate_page(page)? {
             continue;
         }
         match instance.render(page, assets) {
-            Ok((key, card, instance_tags)) => {
+            Ok((key, card, url, instance_tags)) => {
+                first_url = first_url.or(url);
                 cards.push((key, card));
                 tags.extend(instance_tags);
             }
@@ -550,11 +556,24 @@ fn render_page(
             Err(error) => return Err(error),
         }
     }
+    // The last instance writing the first card's path owns the published PNG.
+    let card = if let Some((url, (_, first))) = first_url.zip(cards.first())
+        && let Some((_, owner)) =
+            cards.iter().rfind(|(_, card)| card.path == first.path)
+    {
+        Some(CardInfo {
+            url,
+            size: fs::metadata(&owner.source)?.len(),
+        })
+    } else {
+        None
+    };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(&tags, &mut hasher);
     Ok(Bundle {
         cards,
         metadata: Metadata {
+            card,
             tags: tags.into(),
             hash: std::hash::Hasher::finish(&hasher),
         },
