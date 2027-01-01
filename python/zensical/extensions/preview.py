@@ -121,10 +121,11 @@ class PreviewProcessor(Treeprocessor):
                     continue
 
                 # An empty url.path means we're targetting the current page
-                url_path = url.path or source_path
+                path = (
+                    resolve(source_path, url.path) if url.path else source_path
+                )
 
                 # Include, if filter matches
-                path = resolve(source_path, url_path)
                 if path and filter(path):
                     el.set("data-preview", "")
 
@@ -186,8 +187,9 @@ def resolve(processor_path: str, url_path: str) -> str:
             # Add non-empty, non-current directory segments
             base_segments.append(segment)
 
-    # Join the base segments into the resolved path
-    return posixpath.join(*base_segments)
+    # Join the base segments into the resolved path, which is empty for links
+    # to the docs directory itself
+    return posixpath.join("", *base_segments)
 
 
 def makeExtension(**kwargs: Any) -> PreviewExtension:
