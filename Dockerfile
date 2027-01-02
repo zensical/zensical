@@ -78,7 +78,7 @@ RUN apk upgrade --no-cache -a \
         'libcrypto3>=3.5.9-r1' \
         'libssl3>=3.5.9-r1' \
         libgcc \
-        'sqlite-libs>=3.54.1-r1' \
+        'sqlite-libs>=3.54.1-r2' \
         tini
 
 # -----------------------------------------------------------------------------
