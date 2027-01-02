@@ -3544,7 +3544,7 @@ dependencies = [
 
 [[package]]
 name = "zensical"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ahash",
  "anyhow",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "zensical-serve"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "base64 0.22.1",
  "crossbeam",
